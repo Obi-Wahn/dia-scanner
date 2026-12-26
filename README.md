@@ -98,7 +98,7 @@ Ab Werk verstärkt der Scanner Blau am stärksten, obwohl seine Lampe schon blä
 
 Lässt sich der Bildsensor nicht direkt einstellen, meldet das Programm das und überlässt die Belichtung der Kamera. Für die Aufnahme mit hohem Kontrast muss der Diahalter dann zwischendurch einmal heraus und wieder hinein.
 
-Eine Kalibrierung aus einer älteren Version wird umgerechnet. Am genauesten sind die Farben, wenn neu kalibriert wird.
+Beim Kalibrieren misst das Programm auch, wie gleichmäßig Rot, Grün und Blau auf die Belichtungszeit reagieren, und gleicht Unterschiede aus. Eine Kalibrierung aus einer älteren Version läuft weiter, enthält diese Messung aber nicht. Darum am besten einmal neu kalibrieren.
 
 ## Bekannte Einschränkungen
 
