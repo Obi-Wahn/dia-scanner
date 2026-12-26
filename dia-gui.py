@@ -9,6 +9,7 @@ Fedora: sudo dnf install v4l-utils python3-numpy python3-pillow python3-gobject 
 Mint:   sudo apt install v4l-utils python3-numpy python3-pil python3-gi gir1.2-gtk-3.0
 """
 import collections
+import datetime
 import importlib.util
 import json
 import os
@@ -22,7 +23,7 @@ import time
 import types
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -37,7 +38,7 @@ _spec.loader.exec_module(kern)
 EINSTELLUNGEN = os.path.join(ORDNER, "dia-gui.json")
 BILD_STANDARD = dict(heller=0.0, gamma=1.45, saettigung=1.0, waerme=0.0)
 STANDARD = dict(BILD_STANDARD, drehen=0, spiegeln=False, ganz=False, bilder=4, automatik=False,
-                ordner=os.path.join(ORDNER, "scans"), name="dia", format="jpg", qualitaet=95)
+                ordner=os.path.join(ORDNER, "scans"), name="dia", aufgenommen="", format="jpg", qualitaet=95)
 VORSCHAU = kern.VORSCHAU
 VORSCHAU_BYTES = VORSCHAU[0] * VORSCHAU[1] * 2
 
@@ -61,6 +62,15 @@ def naechster_pfad(ordner, name, endung):
     if os.path.isdir(ordner):
         nummern += [int(m.group(1)) for m in map(muster.match, os.listdir(ordner)) if m]
     return os.path.join(ordner, f"{name}-{max(nummern) + 1:03d}.{endung}")
+
+
+def dateiname(opt):
+    """Name ohne Nummer: Aufnahmedatum des Dias, sonst das heutige Datum, dann der Name."""
+    try:
+        datum = kern.lies_datum(str(opt.aufgenommen))
+    except ValueError:
+        datum = None
+    return f"{datum[0] if datum else datetime.date.today()}_{opt.name}"
 
 
 def als_pixbuf(bild):
@@ -127,12 +137,17 @@ class Arbeiter(threading.Thread):
         self.weckruf = os.pipe()
         self.ende = False
         self.erkennung = DiaErkennung()
-        self.rohbild = None             # (normal, kurz) des letzten Scans
+        self.rohbild = None             # letzter Scan: normal, kurz, rahmen, pfad, aufgenommen
+        self.rahmen = None              # von Hand gezogener Rahmen, wie zuletzt gesehen
+        self.rahmen_dia = None          # das Dia, zu dem er gehört
+        self.rahmen_seit = 0
+        self.anders_seit = None         # seit wann ein anderes Dia zu sehen ist
+        self.verworfen = None
         kern.hinweis = lambda text: self.melde("hinweis", text)
 
     # ---- vom Fenster aufgerufen
-    def befehl(self, name):
-        self.befehle.put(name)
+    def befehl(self, name, *daten):
+        self.befehle.put((name, *daten) if daten else name)
         os.write(self.weckruf[1], b"x")
 
     def beenden(self):
@@ -222,6 +237,9 @@ class Arbeiter(threading.Thread):
 
     def scan(self, eingeregelt, doppelt=False):
         opt = self.fenster.optionen()
+        if self.anders_seit is not None and time.monotonic() - self.anders_seit > 0.5:
+            self.rahmen_verwerfen()         # Dia gerade erst gewechselt
+        self.anders_seit = None
         gesehen = getattr(self.erkennung, "klein", None)
         self.melde("arbeit", "Scanne … Dia bitte nicht bewegen")
         if doppelt or self.scanner.sensor:
@@ -229,26 +247,63 @@ class Arbeiter(threading.Thread):
             gesehen = getattr(self.erkennung, "klein", None)
         else:
             normal, kurz = kern.aufnehmen(self.scanner, opt.bilder, regeln=not eingeregelt), None
-        self.rohbild = (normal, kurz)
         opt = self.fenster.optionen()       # Regler können sich inzwischen geändert haben
-        bild = kern.entwickeln(normal, self.licht, opt, kurz)
-        pfad = naechster_pfad(opt.ordner, opt.name, opt.format)
+        bild, rahmen = kern.entwickeln(normal, self.licht, opt, kurz, self.eigener_rahmen(opt))
+        aufgenommen = None
+        try:
+            datum = kern.lies_datum(str(opt.aufgenommen))
+            aufgenommen = datum and datum[1]
+        except ValueError:
+            self.melde("hinweis", "Das Aufnahmedatum ist nicht lesbar, der Name enthält das heutige Datum.")
+        pfad = naechster_pfad(opt.ordner, dateiname(opt), opt.format)
+        self.rohbild = types.SimpleNamespace(normal=normal, kurz=kurz, rahmen=rahmen, pfad=pfad,
+                                             aufgenommen=aufgenommen)
         self.sichern(bild, pfad, opt)
         self.erkennung.gescannt, self.erkennung.weg = gesehen, 0
         self.melde("gescannt", pfad, self.vorschaubild(bild, 1400), self.vorschaubild(bild, 150))
 
     def sichern(self, bild, pfad, opt):
         try:
-            kern.speichern(bild, pfad, opt.qualitaet)
+            kern.speichern(bild, pfad, opt.qualitaet, self.rohbild.aufgenommen)
         except OSError as e:
             raise kern.ScanFehler(f"Speichern nicht möglich: {e}")
 
-    def neu_entwickeln(self, pfad):
-        """Letzten Scan mit den aktuellen Reglern noch einmal speichern."""
-        opt = self.fenster.optionen()
-        bild = kern.entwickeln(self.rohbild[0], self.licht, opt, self.rohbild[1])
+    def neu_entwickeln(self, pfad, rahmen=None):
+        """Letzten Scan mit den aktuellen Reglern und evtl. neuem Rahmen noch einmal speichern."""
+        opt, roh = self.fenster.optionen(), self.rohbild
+        bild, roh.rahmen = kern.entwickeln(roh.normal, self.licht, opt, roh.kurz, rahmen or roh.rahmen)
         self.sichern(bild, pfad, opt)
         self.melde("ersetzt", pfad, self.vorschaubild(bild, 1400), self.vorschaubild(bild, 150))
+
+    def ganz_zeigen(self, pfad):
+        """Letzten Scan unbeschnitten ans Fenster geben, um den Rahmen zu ändern."""
+        opt, roh = self.fenster.optionen(), self.rohbild
+        opt = types.SimpleNamespace(**{**vars(opt), "ganz": True})
+        bild, rahmen = kern.entwickeln(roh.normal, self.licht, opt, roh.kurz, roh.rahmen)
+        self.melde("ganzbild", pfad, self.vorschaubild(bild, 1400), rahmen, opt)
+
+    def eigener_rahmen(self, opt):
+        return None if opt.rahmen is self.verworfen else opt.rahmen
+
+    def rahmen_verwerfen(self):
+        self.verworfen = self.rahmen
+        self.melde("rahmen_weg", self.rahmen)
+
+    def pruefe_rahmen(self, opt, jetzt):
+        """Ein von Hand gezogener Rahmen gilt, bis ein anderes Dia zu sehen ist."""
+        klein = self.erkennung.klein
+        if opt.rahmen is not self.rahmen:
+            self.rahmen, self.rahmen_dia, self.rahmen_seit = opt.rahmen, klein, jetzt
+            self.anders_seit = None
+        elif self.eigener_rahmen(opt) is None or opt.rahmen_fest or opt.zieht:
+            self.rahmen_dia, self.anders_seit = klein, None
+        elif abs(klein - self.rahmen_dia).mean() <= DiaErkennung.NEU:
+            self.anders_seit = None
+        elif self.anders_seit is None:
+            self.anders_seit = jetzt
+        elif jetzt - self.anders_seit > 2:
+            self.anders_seit = None
+            self.rahmen_verwerfen()
 
     @staticmethod
     def vorschaubild(bild, groesse):
@@ -279,9 +334,10 @@ class Arbeiter(threading.Thread):
                     befehl = self.befehle.get()
                     if befehl in ("ende", "abbrechen") and (gefuehrt or self.ende):
                         raise Abbruch
-                    if befehl.startswith("neu:"):
-                        if self.rohbild:
-                            self.neu_entwickeln(befehl[4:])
+                    if isinstance(befehl, tuple):
+                        # Inzwischen kann ein neuer Scan dazugekommen sein, dann nichts tun
+                        if self.rohbild and self.rohbild.pfad == befehl[1]:
+                            {"neu": self.neu_entwickeln, "ganzbild": self.ganz_zeigen}[befehl[0]](*befehl[1:])
                     elif befehl == "weiter":
                         if gefuehrt:
                             return befehl
@@ -306,8 +362,9 @@ class Arbeiter(threading.Thread):
                             elif regler.bild(roh):
                                 self.scanner.zeit = regler.zeit
                         self.zeige(roh, jetzt)
-                        if (not gefuehrt and self.fenster.optionen().automatik
-                                and self.erkennung.neues_dia):
+                        opt = self.fenster.optionen()
+                        if (not gefuehrt and opt.automatik and self.erkennung.neues_dia
+                                and not opt.zieht and jetzt - self.rahmen_seit > 3):
                             return "auto"
                 elif jetzt - letztes > 8:
                     raise kern.ScanFehler("Der Scanner liefert kein Bild. Bitte ab- und anstecken.")
@@ -325,12 +382,11 @@ class Arbeiter(threading.Thread):
         opt = self.fenster.optionen()
         rgb, ausschnitt, _ = kern.farben(klein, self.licht_klein)
         self.erkennung.bild(rgb, ausschnitt, float(klein[..., 0].mean()), jetzt)
-        bild = Image.fromarray(kern.toene(rgb, opt, kern.zuschneiden(rgb, ausschnitt)))
-        if ausschnitt and not opt.ganz:
-            o, u, l, r = ausschnitt
-            ImageDraw.Draw(bild).rectangle((l + 2, o + 2, r - 3, u - 3), outline=(255, 170, 0), width=2)
+        self.pruefe_rahmen(opt, jetzt)
+        rahmen = self.eigener_rahmen(opt) or kern.rahmen_von(ausschnitt, rgb.shape)
+        bild = Image.fromarray(kern.toene(rgb, opt, kern.zuschneiden(rgb, rahmen)))
         bild = bild.resize((640, 480), Image.BILINEAR)      # 5:4-Vorschau entzerren
-        self.melde("live", kern.ausrichten(bild, opt), self.erkennung.da, self.erkennung.ruhig)
+        self.melde("live", kern.ausrichten(bild, opt), rahmen, opt, self.erkennung.da, self.erkennung.ruhig)
 
 
 class Bildflaeche(Gtk.ScrolledWindow):
@@ -338,7 +394,15 @@ class Bildflaeche(Gtk.ScrolledWindow):
 
     Bewusst ohne eigenes Zeichnen, denn das bräuchte zusätzlich python3-gi-cairo. Das
     Rollfenster (ohne Leisten) sorgt nur dafür, dass das Bild die Fenstergröße nicht vorgibt.
+
+    Der gelbe Rahmen lässt sich mit der Maus ziehen, solange `ziehbar` gesetzt ist. `gezogen`
+    wird dann mit (rahmen, fertig) aufgerufen. Fehlt der Rahmen, zieht man einen neuen auf.
     """
+    FARBE = 0xFFAA00FF
+    NAH = 14                    # Bildschirmpunkte, in denen eine Kante greifbar ist
+    KLEINSTER = 0.05
+    ZEIGER = {"l": "w-resize", "r": "e-resize", "o": "n-resize", "u": "s-resize", "lo": "nw-resize",
+              "ro": "ne-resize", "lu": "sw-resize", "ru": "se-resize", "m": "move", "neu": "crosshair"}
 
     def __init__(self, text):
         super().__init__(hscrollbar_policy=Gtk.PolicyType.EXTERNAL,
@@ -352,11 +416,30 @@ class Bildflaeche(Gtk.ScrolledWindow):
         self.stapel = Gtk.Stack()
         self.stapel.add(self.text)
         self.stapel.add(self.anzeige)
-        self.add(self.stapel)
+        self.rahmen = None              # wie angezeigt, also gedreht und gespiegelt
+        self.lage = None                # Drehung und Spiegelung des gezeigten Bildes
+        self.ziehbar = False
+        self.gezogen = lambda rahmen, fertig: None
+        self.griff = None               # beim Ziehen: (Kanten, x, y, Rahmen am Anfang)
+        self.zeiger = None
+        self.maus = Gtk.EventBox()
+        self.maus.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK
+                             | Gdk.EventMask.BUTTON_RELEASE_MASK)
+        self.maus.connect("button-press-event", self.maus_gedrueckt)
+        self.maus.connect("motion-notify-event", self.maus_bewegt)
+        self.maus.connect("button-release-event", self.maus_losgelassen)
+        self.maus.add(self.stapel)
+        self.add(self.maus)
         self.connect("size-allocate", self.groesse_geaendert)
 
-    def setze(self, bild, text=None):
+    def setze(self, bild, text=None, rahmen=None, lage=None, ziehbar=False):
         self.pixbuf = als_pixbuf(bild) if bild is not None else None
+        if self.griff is None or not ziehbar:       # sonst zieht die Maus gerade daran
+            if self.griff and self.bewegt:
+                self.gezogen(self.eigener_rahmen(), True)
+            self.griff = None
+            self.rahmen = rahmen and kern.rahmen_ausrichten(rahmen, lage)
+            self.lage, self.ziehbar = lage, ziehbar
         if text:
             self.text.set_text(text)
         self.masse = None
@@ -374,17 +457,129 @@ class Bildflaeche(Gtk.ScrolledWindow):
         masse = max(1, int(b * f)), max(1, int(h * f))
         if masse != self.masse:
             self.masse = masse
-            self.anzeige.set_from_pixbuf(self.pixbuf.scale_simple(*masse, GdkPixbuf.InterpType.BILINEAR))
+            self.skaliert = self.pixbuf.scale_simple(*masse, GdkPixbuf.InterpType.BILINEAR)
+            self.zeichne()
             self.stapel.set_visible_child(self.anzeige)
         return False
+
+    def zeichne(self):
+        bild = self.skaliert
+        if self.rahmen:
+            bild = bild.copy()
+            b, h = self.masse
+            l, o, r, u = self.in_punkten()
+
+            def balken(x1, y1, x2, y2):
+                x1, y1, x2, y2 = max(x1, 0), max(y1, 0), min(x2, b), min(y2, h)
+                if x2 > x1 and y2 > y1:
+                    bild.new_subpixbuf(x1, y1, x2 - x1, y2 - y1).fill(self.FARBE)
+
+            for x in (l - 2, r):
+                balken(x, o - 2, x + 2, u + 2)
+            for y in (o - 2, u):
+                balken(l - 2, y, r + 2, y + 2)
+            if self.ziehbar:            # Anfasser an Ecken und Kanten
+                for x in (l, (l + r) // 2, r):
+                    for y in (o, (o + u) // 2, u):
+                        if (x, y) != ((l + r) // 2, (o + u) // 2):
+                            balken(x - 5, y - 5, x + 5, y + 5)
+        self.anzeige.set_from_pixbuf(bild)
+
+    # ---- Rahmen mit der Maus ziehen
+    def in_punkten(self):
+        b, h = self.masse
+        l, o, r, u = self.rahmen
+        return round(l * b), round(o * h), round(r * b), round(u * h)
+
+    def eigener_rahmen(self):
+        """Rahmen bezogen auf das Bild des Sensors, also ohne Drehung und Spiegelung."""
+        return self.rahmen and kern.rahmen_zurueckrechnen(self.rahmen, self.lage)
+
+    def ort(self, ereignis):
+        """Mausposition in Bildpunkten der Anzeige. Das Bild sitzt mittig in der Fläche."""
+        return (ereignis.x - (self.maus.get_allocated_width() - self.masse[0]) / 2,
+                ereignis.y - (self.maus.get_allocated_height() - self.masse[1]) / 2)
+
+    def kanten_bei(self, x, y):
+        if not self.ziehbar or self.pixbuf is None or self.masse is None:
+            return None
+        if self.rahmen is None:
+            return "neu" if 0 <= x <= self.masse[0] and 0 <= y <= self.masse[1] else None
+        l, o, r, u = self.in_punkten()
+        n = self.NAH
+        if not (l - n <= x <= r + n and o - n <= y <= u + n):
+            return None
+        return (("l" if abs(x - l) <= n else "r" if abs(x - r) <= n else "")
+                + ("o" if abs(y - o) <= n else "u" if abs(y - u) <= n else "")) or "m"
+
+    def maus_gedrueckt(self, _, ereignis):
+        if ereignis.button != 1 or ereignis.type != Gdk.EventType.BUTTON_PRESS or self.masse is None:
+            return False
+        x, y = self.ort(ereignis)
+        kanten = self.kanten_bei(x, y)
+        if kanten:
+            self.griff = kanten, x, y, self.rahmen
+            self.bewegt = False
+        return bool(kanten)
+
+    def maus_bewegt(self, _, ereignis):
+        if self.masse is None:
+            return False
+        x, y = self.ort(ereignis)
+        if self.griff is None:
+            self.zeige_zeiger(self.kanten_bei(x, y))
+            return False
+        kanten, x0, y0, anfang = self.griff
+        b, h = self.masse
+        dx, dy, k = (x - x0) / b, (y - y0) / h, self.KLEINSTER
+        if kanten == "neu":
+            l, r = sorted(min(max(v / b, 0), 1) for v in (x0, x))
+            o, u = sorted(min(max(v / h, 0), 1) for v in (y0, y))
+            if r - l < k or u - o < k:
+                return True
+        else:
+            l, o, r, u = anfang
+            if kanten == "m":
+                dx, dy = min(max(dx, -l), 1 - r), min(max(dy, -o), 1 - u)
+                l, o, r, u = l + dx, o + dy, r + dx, u + dy
+            if "l" in kanten:
+                l = min(max(l + dx, 0), r - k)
+            if "r" in kanten:
+                r = max(min(r + dx, 1), l + k)
+            if "o" in kanten:
+                o = min(max(o + dy, 0), u - k)
+            if "u" in kanten:
+                u = max(min(u + dy, 1), o + k)
+        self.rahmen = l, o, r, u
+        self.bewegt = True
+        self.zeichne()
+        self.gezogen(self.eigener_rahmen(), False)
+        return True
+
+    def maus_losgelassen(self, *_):
+        if self.griff is None:
+            return False
+        self.griff = None
+        if self.bewegt:
+            self.gezogen(self.eigener_rahmen(), True)
+        return True
+
+    def zeige_zeiger(self, kanten):
+        if kanten != self.zeiger:
+            self.zeiger = kanten
+            self.maus.get_window().set_cursor(
+                Gdk.Cursor.new_from_name(self.get_display(), self.ZEIGER[kanten]) if kanten else None)
 
 
 class Fenster(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Dia-Scanner", default_width=1180, default_height=800)
         self.werte = lade_einstellungen()
-        self._stand = types.SimpleNamespace(**self.werte)
-        self.scans = []                 # Pfade in der Reihenfolge des Filmstreifens
+        self.rahmen = None              # von Hand gezogen, sonst None; wird nicht gemerkt
+        self.rahmen_fest = False
+        self.zieht = False
+        self.bearbeitet = False         # Rahmen des letzten Scans wird gerade geändert
+        self.neuer_stand()
         self.letzter = None             # nur dieser lässt sich neu entwickeln
         self.gezeigt = None
         self.modus = "getrennt"
@@ -401,11 +596,20 @@ class Fenster(Gtk.ApplicationWindow):
         """Momentaufnahme der Einstellungen; darf aus dem Arbeits-Thread gelesen werden."""
         return self._stand
 
+    def neuer_stand(self):
+        self._stand = types.SimpleNamespace(**self.werte, rahmen=self.rahmen,
+                                            rahmen_fest=self.rahmen_fest, zieht=self.zieht)
+
     def setze_wert(self, name, wert):
         self.werte[name] = wert
-        self._stand = types.SimpleNamespace(**self.werte)
-        if name in ("ordner", "name", "format"):
+        self.neuer_stand()
+        if name in ("ordner", "name", "format", "aufgenommen"):
             self.zeige_naechsten()
+
+    def setze_rahmen(self, rahmen, fertig=True):
+        self.rahmen, self.zieht = rahmen, not fertig
+        self.neuer_stand()
+        self.k_automatisch.set_sensitive(rahmen is not None)
 
     # ---- Aufbau
     def baue(self):
@@ -428,6 +632,7 @@ class Fenster(Gtk.ApplicationWindow):
         quer.pack_start(links, True, True, 0)
 
         self.live_bild = Bildflaeche("Suche den Scanner …")
+        self.live_bild.gezogen = self.setze_rahmen
         self.scan_bild = Bildflaeche("Noch kein Scan")
         self.stapel = Gtk.Stack()
         self.stapel.add_titled(self.live_bild, "live", "Live-Bild")
@@ -453,6 +658,12 @@ class Fenster(Gtk.ApplicationWindow):
         reihe.pack_start(self.k_hell, False, False, 0)
         self.k_abbrechen = self.knopf("Abbrechen", lambda *_: self.arbeiter.befehl("abbrechen"))
         reihe.pack_start(self.k_abbrechen, False, False, 0)
+        self.k_ausschnitt = self.knopf("Ausschnitt ändern …", self.ausschnitt_aendern,
+                                       "Rahmen des letzten Scans ändern, ohne neu zu scannen")
+        self.k_verwerfen = self.knopf("Änderung verwerfen", lambda *_: self.bearbeiten_beenden())
+        for k in (self.k_ausschnitt, self.k_verwerfen):
+            k.set_no_show_all(True)     # sonst wird das Fenster beim Start breiter
+            reihe.pack_start(k, False, False, 0)
         self.s_auto = Gtk.Switch(active=self.werte["automatik"], valign=Gtk.Align.CENTER)
         self.s_auto.connect("notify::active", lambda s, _: (self.setze_wert("automatik", s.get_active()),
                                                             self.aktualisiere_status()))
@@ -475,6 +686,7 @@ class Fenster(Gtk.ApplicationWindow):
         seite.add(rechts)
         self.baue_bildregler(self.gruppe(rechts, "Bild"))
         self.baue_ausrichtung(self.gruppe(rechts, "Ausrichtung"))
+        self.baue_ausschnitt(self.gruppe(rechts, "Ausschnitt"))
         self.baue_speichern(self.gruppe(rechts, "Speichern"))
         self.baue_letzter(self.gruppe(rechts, "Gezeigter Scan"))
 
@@ -520,11 +732,31 @@ class Fenster(Gtk.ApplicationWindow):
             reihe.pack_start(self.knopf(text, lambda _, w=grad: self.setze_wert(
                 "drehen", (self.werte["drehen"] + w) % 360)), True, True, 0)
         g.pack_start(reihe, False, False, 0)
-        for name, text, umkehren in (("spiegeln", "Spiegeln (Dia liegt seitenverkehrt)", False),
-                                     ("ganz", "Diarahmen abschneiden", True)):
-            c = Gtk.CheckButton(label=text, active=self.werte[name] != umkehren)
-            c.connect("toggled", lambda s, n=name, u=umkehren: self.setze_wert(n, s.get_active() != u))
-            g.pack_start(c, False, False, 0)
+        c = Gtk.CheckButton(label="Spiegeln (Dia liegt seitenverkehrt)", active=self.werte["spiegeln"])
+        c.connect("toggled", lambda s: self.setze_wert("spiegeln", s.get_active()))
+        g.pack_start(c, False, False, 0)
+
+    def baue_ausschnitt(self, g):
+        c = Gtk.CheckButton(label="Diarahmen abschneiden", active=not self.werte["ganz"])
+        c.connect("toggled", lambda s: (self.setze_wert("ganz", not s.get_active()),
+                                        self.aktualisiere_knoepfe()))
+        g.pack_start(c, False, False, 0)
+        text = Gtk.Label(xalign=0, wrap=True, max_width_chars=34,
+                         label="Den gelben Rahmen im Live-Bild mit der Maus ziehen. "
+                               "Er gilt, bis du das Dia wechselst.")
+        text.get_style_context().add_class("dim-label")
+        g.pack_start(text, False, False, 0)
+        c = Gtk.CheckButton(label="Rahmen für alle Dias behalten",
+                            tooltip_text="Der von Hand gezogene Rahmen bleibt auch beim nächsten Dia")
+        c.connect("toggled", self.rahmen_behalten)
+        g.pack_start(c, False, False, 0)
+        self.k_automatisch = self.knopf("Rahmen wieder automatisch", lambda *_: self.setze_rahmen(None))
+        self.k_automatisch.set_sensitive(False)
+        g.pack_start(self.k_automatisch, False, False, 0)
+
+    def rahmen_behalten(self, schalter):
+        self.rahmen_fest = schalter.get_active()
+        self.neuer_stand()
 
     def baue_speichern(self, g):
         self.w_ordner = Gtk.Button()
@@ -536,6 +768,10 @@ class Fenster(Gtk.ApplicationWindow):
         name = Gtk.Entry(text=self.werte["name"], tooltip_text="Zum Beispiel Urlaub-1978")
         name.connect("changed", self.name_geaendert)
         self.zeile(g, "Name", name)
+        datum = Gtk.Entry(text=str(self.werte["aufgenommen"]), placeholder_text="z. B. 1978 oder 7.1978",
+                          width_chars=10)
+        datum.connect("changed", self.datum_geaendert)
+        self.zeile(g, "Aufgenommen", datum)
         self.w_format = Gtk.ComboBoxText()
         for kennung, text in (("jpg", "JPEG"), ("png", "PNG (verlustfrei)"), ("tif", "TIFF (verlustfrei)")):
             self.w_format.append(kennung, text)
@@ -556,7 +792,7 @@ class Fenster(Gtk.ApplicationWindow):
         g.pack_start(self.l_naechster, False, False, 0)
         if not self.w_format.set_active_id(self.werte["format"]):
             self.w_format.set_active_id("jpg")
-        self.zeige_naechsten()
+        self.datum_geaendert(datum)
 
     def baue_letzter(self, g):
         self.k_neu = self.knopf("Mit aktuellen Reglern neu speichern", self.neu_speichern,
@@ -571,7 +807,7 @@ class Fenster(Gtk.ApplicationWindow):
         w = self.werte
         self.l_ordner.set_text(w["ordner"])
         self.l_naechster.set_text("Nächste Datei: " + os.path.basename(
-            naechster_pfad(w["ordner"], w["name"], w["format"])))
+            naechster_pfad(w["ordner"], dateiname(self.optionen()), w["format"])))
 
     def setze_modus(self, modus, text=None):
         self.modus = modus
@@ -600,15 +836,22 @@ class Fenster(Gtk.ApplicationWindow):
         for k in (self.k_hell, self.k_kalibrieren):
             k.set_sensitive(bereit)
         self.k_abbrechen.set_visible(schritt)
-        self.k_neu.set_sensitive(bereit and self.gezeigt is not None and self.gezeigt == self.letzter)
+        aenderbar = bereit and self.gezeigt is not None and self.gezeigt == self.letzter
+        self.k_neu.set_sensitive(aenderbar and not self.bearbeitet)
+        self.k_ausschnitt.set_sensitive(aenderbar and not self.werte["ganz"])
+        self.k_ausschnitt.set_visible(self.stapel.get_visible_child_name() == "scan")
+        self.k_ausschnitt.set_label("Ausschnitt übernehmen" if self.bearbeitet else "Ausschnitt ändern …")
+        self.k_verwerfen.set_visible(self.bearbeitet and self.k_ausschnitt.get_visible())
         for k in (self.k_oeffnen, self.k_loeschen):
             k.set_sensitive(self.gezeigt is not None)
 
     def ereignis(self, was, *daten):
         """Nachrichten des Arbeits-Threads, läuft im Fenster-Thread."""
         if was == "live":
-            bild, da, ruhig = daten
-            self.live_bild.setze(bild)
+            bild, rahmen, lage, da, ruhig = daten
+            ganz = self.werte["ganz"]
+            self.live_bild.setze(bild, rahmen=None if ganz else self.rahmen or rahmen, lage=lage,
+                                 ziehbar=not ganz)
             self.aktualisiere_status(da, ruhig)
         elif was == "verbunden":
             self.kopf.set_subtitle("Scanner verbunden")
@@ -634,6 +877,17 @@ class Fenster(Gtk.ApplicationWindow):
             self.setze_modus("schritt", daten[0])
         elif was == "hinweis":
             self.meldung.set_text(daten[0])
+        elif was == "rahmen_weg":
+            if self.rahmen is daten[0]:
+                self.setze_rahmen(None)
+        elif was == "ganzbild":
+            pfad, bild, rahmen, lage = daten
+            if pfad == self.gezeigt:
+                self.bearbeitet = True
+                self.scan_bild.setze(bild, rahmen=rahmen or (0, 0, 1, 1), lage=lage, ziehbar=True)
+                self.stapel.set_visible_child_name("scan")
+                self.meldung.set_text("Gelben Rahmen ziehen, dann „Ausschnitt übernehmen“.")
+                self.aktualisiere_knoepfe()
         elif was == "gescannt":
             self.neuer_scan(*daten)
         elif was == "ersetzt":
@@ -677,6 +931,7 @@ class Fenster(Gtk.ApplicationWindow):
 
     def zeige_scan(self, k, wechseln):
         self.gezeigt = k.pfad
+        self.bearbeitet = False
         self.scan_bild.setze(k.gross)
         if wechseln:
             self.stapel.set_visible_child_name("scan")
@@ -697,11 +952,35 @@ class Fenster(Gtk.ApplicationWindow):
         return False
 
     def neu_speichern(self, *_):
-        self.arbeiter.befehl("neu:" + self.letzter)
+        self.arbeiter.befehl("neu", self.letzter)
+
+    def ausschnitt_aendern(self, *_):
+        if not self.bearbeitet:
+            self.arbeiter.befehl("ganzbild", self.letzter)
+            return
+        self.arbeiter.befehl("neu", self.letzter, self.scan_bild.eigener_rahmen())
+        self.bearbeiten_beenden("Speichere …")
+
+    def bearbeiten_beenden(self, meldung=""):
+        self.meldung.set_text(meldung)
+        for kind in self.streifen.get_children():
+            if kind.pfad == self.gezeigt:
+                self.zeige_scan(kind, wechseln=False)
 
     def name_geaendert(self, feld):
         sauber = re.sub(r"[/\\\0]", "-", feld.get_text()).strip().lstrip(".")
         self.setze_wert("name", sauber or "dia")
+
+    def datum_geaendert(self, feld):
+        try:
+            kern.lies_datum(feld.get_text())
+            symbol, tipp = None, ("Wann das Dia aufgenommen wurde, zum Beispiel 1978, 7.1978 oder "
+                                  "14.7.1978. Leer: Der Dateiname enthält das heutige Datum.")
+        except ValueError:
+            symbol, tipp = "dialog-warning-symbolic", "Bitte so eingeben: 1978, 7.1978 oder 14.7.1978"
+        feld.set_icon_from_icon_name(Gtk.EntryIconPosition.SECONDARY, symbol)
+        feld.set_tooltip_text(tipp)
+        self.setze_wert("aufgenommen", feld.get_text().strip())
 
     def ordner_waehlen(self, *_):
         d = Gtk.FileChooserNative.new("Ordner für die Scans", self, Gtk.FileChooserAction.SELECT_FOLDER,
@@ -735,6 +1014,7 @@ class Fenster(Gtk.ApplicationWindow):
         if self.letzter == self.gezeigt:
             self.letzter = None
         self.gezeigt = None
+        self.bearbeitet = False
         self.scan_bild.setze(None)
         self.stapel.set_visible_child_name("live")
         self.aktualisiere_knoepfe()
