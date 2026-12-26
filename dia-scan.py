@@ -594,36 +594,53 @@ def finde_ausschnitt(gruen):
         def bereich(anteil):
             # Aeusserste helle Stellen; dunkle Motive in der Mitte teilen das Bild so nicht
             an = np.flatnonzero(anteil > mindestens)
-            return (an[0], an[-1] + 1) if an.size else None
+            return (int(an[0]), int(an[-1]) + 1) if an.size else None
 
         spalten = bereich(hell.mean(0))
         zeilen = bereich(hell[:, spalten[0]:spalten[1]].mean(1)) if spalten else None
-        return tuple(int(v) * k for v in (*zeilen, *spalten)) if zeilen else None
+        return (*zeilen, *spalten) if zeilen else None
+
+    def verlaengern(hell, fein, ende):
+        """Geht ab Zeile `ende` weiter, solange unter dunklen Bildteilen noch Bild ist.
+
+        In der Naehe heller Bildteile waere es vielleicht nur Streulicht an der Rahmenkante.
+        """
+        nah = max(1, hell.shape[1] // 40)
+        dunkel = np.convolve(hell[max(0, ende - 4):ende].any(0), np.ones(2 * nah + 1), "same") < 0.5
+        if dunkel.mean() > 0.15:
+            while ende < len(fein) and fein[ende][dunkel].mean() > 0.4:
+                ende += 1
+        return ende
 
     def format_von(a):
         # Anteile am Bild, damit es auch bei der verzerrten 5:4-Vorschau stimmt
-        h, b = (a[1] - a[0]) / hoehe, (a[3] - a[2]) / breite
+        h, b = (a[1] - a[0]) * k / hoehe, (a[3] - a[2]) * k / breite
         return h * b, b / h * 4 / 3
 
     weiss = np.percentile(g, 98)
-    a = fenster(g > max(4.0, 0.06 * weiss), 0.12)
+    hell = g > max(4.0, 0.06 * weiss)
+    a = fenster(hell, 0.12)
     if a is None:
         return None
-    seiten = format_von(a)[1]
-    if 1.05 < seiten < 1.48 or seiten > 1.55:
-        # Kein Kleinbildformat: Ein dunkler Bildrand sieht aus wie Diarahmen. Der Rahmen ist
-        # aber noch dunkler, darum an der zu kurzen Seite empfindlicher suchen. Streulicht
-        # neben hellen Stellen reicht nur an einem Teil der Kante so weit.
-        fein = fenster(g > np.percentile(g, 1) + max(1.5, 0.0105 * weiss), 0.4)
-        if fein:
-            oben, unten, links, rechts = a
-            if seiten < 1.48:
-                links, rechts = min(links, fein[2]), max(rechts, fein[3])
-            else:
-                oben, unten = min(oben, fein[0]), max(unten, fein[1])
-            a = oben, unten, links, rechts
+    # Ein dunkler Bildrand sieht dabei aus wie Diarahmen. Der Rahmen ist aber noch dunkler,
+    # darum empfindlicher nachsuchen, zuerst nach breiten dunklen Streifen.
+    rahmen = np.percentile(g, 1)
+    fein = g > rahmen + max(1.5, 0.0105 * weiss)
+    weit = fenster(fein, 0.4)
+    if weit:
+        zeilen, spalten = 0.024 * len(g), 0.018 * g.shape[1]
+        a = (weit[0] if a[0] - weit[0] > zeilen else a[0], weit[1] if weit[1] - a[1] > zeilen else a[1],
+             weit[2] if a[2] - weit[2] > spalten else a[2], weit[3] if weit[3] - a[3] > spalten else a[3])
+    oben, unten, links, rechts = a
+    # Unten ist der Rahmen am dunkelsten, dort geht es genauer. Oben spiegelt er, dort nicht.
+    ganz_fein = g > rahmen + max(1.0, 0.0042 * weiss)
+    unten = verlaengern(hell[:, links:rechts], ganz_fein[:, links:rechts], unten)
+    h, f = hell[oben:unten].T, fein[oben:unten].T
+    rechts = verlaengern(h, f, rechts)
+    links = len(h) - verlaengern(h[::-1], f[::-1], len(h) - links)
+    a = oben, unten, links, rechts
     flaeche, seiten = format_von(a)
-    return a if flaeche > 0.4 and 0.6 < seiten < 1.7 else None
+    return tuple(v * k for v in a) if flaeche > 0.4 and 0.6 < seiten < 1.7 else None
 
 
 def verbinden(lang, hell, kurz, kurz_hell, faktor=None):
@@ -679,9 +696,8 @@ def zuschneiden(feld, ausschnitt):
         return feld
     oben, unten, links, rechts = ausschnitt
     rand = max(1, round(feld.shape[1] / 108))
-    # Oben und unten mehr, dort spiegelt die Rahmenkante, und das Dia liegt oft leicht schief
-    hoch = max(1, round(feld.shape[0] / 54))
-    return feld[oben + hoch:unten - hoch, links + rand:rechts - rand]
+    # Oben mehr, dort spiegelt die Rahmenkante
+    return feld[oben + round(1.5 * rand):unten - rand, links + rand:rechts - rand]
 
 
 def toene(rgb, opt, messfeld=None):
