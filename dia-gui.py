@@ -176,7 +176,7 @@ class Arbeiter(threading.Thread):
         self.knopf_lesen = bedienung._gedrueckt
         self.bedienung = bedienung
         self.lade_licht()
-        self.melde("verbunden", self.knopf is not None)
+        self.melde("verbunden", self.knopf is not None, bool(scanner.sensor))
         try:
             while True:
                 befehl = self.live()
@@ -224,7 +224,7 @@ class Arbeiter(threading.Thread):
         opt = self.fenster.optionen()
         gesehen = getattr(self.erkennung, "klein", None)
         self.melde("arbeit", "Scanne … Dia bitte nicht bewegen")
-        if doppelt:
+        if doppelt or self.scanner.sensor:
             normal, kurz = kern.aufnehmen_doppelt(self.scanner, opt.bilder, self)
             gesehen = getattr(self.erkennung, "klein", None)
         else:
@@ -448,8 +448,8 @@ class Fenster(Gtk.ApplicationWindow):
         self.k_scan.get_style_context().add_class("suggested-action")
         self.k_scan.set_size_request(150, 42)
         reihe.pack_start(self.k_scan, False, False, 0)
-        self.k_hell = self.knopf("Hoher Kontrast …", lambda *_: self.arbeiter.befehl("hell"),
-                                 "Zwei Belichtungen, für hellen Himmel und tiefe Schatten")
+        self.k_hell = self.knopf("Helles Dia …", lambda *_: self.arbeiter.befehl("hell"),
+                                 "Zwei Belichtungen, für viel hellen Himmel oder Schnee")
         reihe.pack_start(self.k_hell, False, False, 0)
         self.k_abbrechen = self.knopf("Abbrechen", lambda *_: self.arbeiter.befehl("abbrechen"))
         reihe.pack_start(self.k_abbrechen, False, False, 0)
@@ -614,6 +614,7 @@ class Fenster(Gtk.ApplicationWindow):
             self.kopf.set_subtitle("Scanner verbunden")
             self.meldung.set_text("" if daten[0] else
                                   "Copy-Knopf nicht freigegeben, siehe 70-dia-scanner.rules.")
+            self.k_hell.set_visible(not daten[1])       # sonst belichtet jeder Scan zweimal
             self.setze_modus("bereit")
         elif was == "kalibriert":
             if not daten[0]:

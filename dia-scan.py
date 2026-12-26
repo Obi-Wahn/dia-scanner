@@ -381,8 +381,15 @@ def _mitteln(kamera, anzahl):
     return summe.astype(np.float32) / anzahl
 
 
+class Kurz:
+    """Kuerzer belichtete zweite Aufnahme. `faktor` sagt, um wie viel, falls das bekannt ist."""
+
+    def __init__(self, feld, faktor=None):
+        self.feld, self.faktor = feld, faktor
+
+
 def _aufnehmen_direkt(scanner, anzahl, doppelt=False):
-    """Belichtet selbst. Gibt (normal, None) oder (lang, normal) zurueck."""
+    """Belichtet selbst. Gibt (normal, None) oder (lang, Kurz) zurueck."""
     with Kamera(scanner.geraet, BREITE, HOEHE) as kamera:
         kamera.bild()
         regler = Belichtung(scanner.sensor, scanner.zeit / ZEILEN_VERHAELTNIS)
@@ -393,12 +400,13 @@ def _aufnehmen_direkt(scanner, anzahl, doppelt=False):
             hinweis("Die Belichtung kam nicht zur Ruhe. Wurde das Dia bewegt?")
         scanner.zeit = regler.zeit * ZEILEN_VERHAELTNIS
         normal = _mitteln(kamera, anzahl)
-        if not doppelt:
+        zeit = regler.zeit
+        if not doppelt or zeit * 1.5 > regler.LAENGSTE:
             return normal, None
-        regler.setze(regler.zeit * 4)
+        regler.setze(zeit * 4)
         for _ in range(regler.WARTEN):
             kamera.bild()
-        return _mitteln(kamera, anzahl), normal
+        return _mitteln(kamera, anzahl), Kurz(normal, regler.zeit / zeit)
 
 
 def aufnehmen(scanner, anzahl, regeln=True):
@@ -414,9 +422,10 @@ def aufnehmen(scanner, anzahl, regeln=True):
 
 
 def aufnehmen_doppelt(scanner, anzahl, bedienung):
-    """Belichtet zweimal, fuer Dias mit hellem Himmel und tiefen Schatten.
+    """Belichtet zweimal. Gibt (lang, Kurz) zurueck.
 
-    Gibt (lang, kurz) zurueck. Ohne direkte Sensorsteuerung laesst sich die Kamera nicht
+    In dunklen Stellen gibt die Kamera Farben ungenau wieder. Bei der langen Belichtung sind
+    sie hell genug, und die kurze liefert die hellen Stellen. Ohne direkte Sensorsteuerung laesst sich die Kamera nicht
     kuerzer als 156 einstellen. Ohne Dia regelt sie aber von selbst auf etwa 10 herunter,
     und dieser Wert laesst sich festhalten.
     """
@@ -433,7 +442,7 @@ def aufnehmen_doppelt(scanner, anzahl, bedienung):
     finally:
         v4l2(geraet, "--set-ctrl=auto_exposure=3")
     print("  scanne normal, Dia nicht bewegen ...")
-    return aufnehmen(scanner, anzahl), kurz
+    return aufnehmen(scanner, anzahl), Kurz(kurz)
 
 
 def nach_rgb(yuyv):
@@ -470,8 +479,7 @@ def begradigen(rgb, kennlinie):
 def kennlinie_messen(scanner):
     """Misst die Lampe mit verschieden langen Belichtungen, ohne Diahalter.
 
-    Rot und Gruen nehmen bei dieser Verstaerkung nicht genau im gleichen Mass zu wie Blau.
-    Ohne Ausgleich haetten dunklere Flaechen einen Gruenstich. Gibt je Farbe gemessene und
+    Gleicht vor allem kleine Fehler beim Schwarzwert aus. Gibt je Farbe gemessene und
     richtige Werte zurueck, oder None, wenn die Messung nicht plausibel ist.
     """
     b, h = VORSCHAU
@@ -617,30 +625,29 @@ def finde_ausschnitt(gruen):
     return a if flaeche > 0.4 and 0.6 < seiten < 1.7 else None
 
 
-def verbinden(lang, hell, kurz, kurz_hell):
+def verbinden(lang, hell, kurz, kurz_hell, faktor=None):
     """Ersetzt in `lang` die uebersteuerten Stellen durch die kurze Aufnahme.
 
     `hell` und `kurz_hell` sind die hoechsten Rohwerte je Bildpunkt.
     """
-    if (kurz_hell[::4, ::4] > VOLL - 20).mean() > 0.02:
+    if faktor is None and (kurz_hell[::4, ::4] > VOLL - 20).mean() > 0.02:
         hinweis("Kurze Aufnahme ist selbst zu hell, sie wird nicht verwendet.")
         return False
     anteil = np.clip((hell - (VOLL - 50)) / 30, 0, 1)
     probe, kprobe, hell = lang[::4, ::4], kurz[::4, ::4], hell[::4, ::4]
     # Mittlere Helligkeiten, in denen beide Aufnahmen gut belichtet sind
     gut = (hell < VOLL - 60) & (hell > 40) & (kprobe.max(-1) > 5)
-    if gut.sum() < 500:
+    genug = gut.sum() >= 500
+    l, k = probe[gut], kprobe[gut]
+    if faktor is None and genug:
+        dl, dk = l - l.mean(0), k - k.mean(0)
+        faktor = (dl * dl).sum() / max((dl * dk).sum(), 1e-3)
+    if faktor is None or not 1 < faktor < 100:
         hinweis("Kurze Aufnahme passt nicht dazu, sie wird nicht verwendet.")
         return False
-    l, k = probe[gut], kprobe[gut]
     # Alle Farben sind gleich viel laenger belichtet. Kleine Fehler beim Schwarzwert faengt
     # der Versatz je Farbe ab, sonst bekaemen die hellen Stellen einen Farbstich.
-    dl, dk = l - l.mean(0), k - k.mean(0)
-    faktor = (dl * dl).sum() / max((dl * dk).sum(), 1e-3)
-    if not 1 < faktor < 100:
-        hinweis("Kurze Aufnahme passt nicht dazu, sie wird nicht verwendet.")
-        return False
-    versatz = np.median(l - faktor * k, axis=0)
+    versatz = np.median(l - faktor * k, axis=0) if genug else np.zeros(3)
     for c in range(3):
         lang[..., c] += anteil * (kurz[..., c] * faktor + versatz[c] - lang[..., c])
     return True
@@ -655,7 +662,7 @@ def farben(yuyv, licht, kurz=None):
 
     rgb, hell, blau = lesen(yuyv)
     ueber = np.clip((blau - (VOLL - 30)) / 15, 0, 1)    # Blau am Anschlag
-    if kurz is not None and verbinden(rgb, hell, *lesen(kurz)[:2]):
+    if kurz is not None and verbinden(rgb, hell, *lesen(kurz.feld)[:2], kurz.faktor):
         ueber[:] = 0
     ausschnitt = finde_ausschnitt(rgb[..., 1])
     rgb /= licht.feld
@@ -761,13 +768,15 @@ def main():
         if not os.path.exists(KALIBRIERUNG):
             print("Noch nicht kalibriert, ich nehme Standardwerte. Besser: --kalibrieren")
         licht = lade_licht(scanner.verstaerkung)
+        frage = ("Dia einlegen, dann Enter oder Copy druecken (q = Ende): " if scanner.sensor else
+                 "Dia einlegen, dann Enter oder Copy druecken (h = heller Himmel, q = Ende): ")
         while True:
-            taste = bedienung.warten("Dia einlegen, dann Enter oder Copy druecken "
-                                     "(h = hoher Kontrast, q = Ende): ")
+            taste = bedienung.warten(frage)
             if taste == "q":
                 break
-            if taste == "h":
-                print("  belichte zweimal, Dia nicht bewegen ...")
+            if scanner.sensor or taste == "h":
+                if scanner.sensor:
+                    print("  scanne mit zwei Belichtungen, Dia nicht bewegen ...")
                 normal, kurz = aufnehmen_doppelt(scanner, opt.bilder, bedienung)
             else:
                 print("  scanne ...")
