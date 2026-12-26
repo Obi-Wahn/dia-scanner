@@ -1,6 +1,8 @@
 # Dia-Scanner: Bilder, Messdaten und Kalibrierung bleiben immer lokal
 scans/
 kalibrierung.npz
+# Gemerkte Einstellungen, enthalten persönliche Pfade
+dia-gui.json
 .aufnahme-*/
 messung.*/
 regler.*/

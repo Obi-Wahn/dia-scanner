@@ -45,6 +45,11 @@ class ScanFehler(Exception):
     pass
 
 
+def hinweis(text):
+    """Meldung an den Benutzer; die grafische Oberflaeche ersetzt diese Funktion."""
+    print("  Hinweis:", text)
+
+
 def v4l2(geraet, *args):
     try:
         p = subprocess.run(["v4l2-ctl", "-d", geraet, *args], capture_output=True,
@@ -132,6 +137,19 @@ class Bedienung:
             if kamera:
                 kamera.terminate()
                 kamera.wait()
+
+
+def vorbereiten(geraet):
+    for name, wert in EINSTELLUNGEN:
+        v4l2(geraet, f"--set-ctrl={name}={wert}")
+
+
+def zuruecksetzen(geraet):
+    for name, wert in STANDARD:
+        try:
+            v4l2(geraet, f"--set-ctrl={name}={wert}")
+        except ScanFehler:
+            pass
 
 
 def einregeln(geraet):
@@ -239,21 +257,22 @@ def kalibrieren(geraet, bedienung):
     print("Kalibrierung gespeichert.")
 
 
-def lade_licht():
+def lade_licht(breite=BREITE, hoehe=HOEHE):
     """Lampenhelligkeit je Bildpunkt und Farbe, relativ zu Gruen in der Bildmitte."""
     if not os.path.exists(KALIBRIERUNG):
         return WEISS_STANDARD / WEISS_STANDARD[1]
     daten = np.load(KALIBRIERUNG)
     klein = np.tensordot(_polynom(122, 162), daten["koeff"], axes=([2], [1]))
     gross = [np.asarray(Image.fromarray(klein[..., c].astype(np.float32))
-                        .resize((BREITE, HOEHE), Image.BICUBIC)) for c in range(3)]
+                        .resize((breite, hoehe), Image.BICUBIC)) for c in range(3)]
     return np.maximum(np.stack(gross, -1) / daten["mitte"][1], 0.02)
 
 
 def finde_ausschnitt(gruen):
     """Sucht das helle Diafenster. Gibt (oben, unten, links, rechts) oder None zurueck."""
-    k = 8
-    g = gruen[:HOEHE // k * k, :BREITE // k * k].reshape(HOEHE // k, k, BREITE // k, k).mean((1, 3))
+    hoehe, breite = gruen.shape
+    k = max(1, round(breite / 324))
+    g = gruen[:hoehe // k * k, :breite // k * k].reshape(hoehe // k, k, breite // k, k).mean((1, 3))
     hell = g > max(4.0, 0.06 * np.percentile(g, 98))
 
     def bereich(anteil):
@@ -267,59 +286,72 @@ def finde_ausschnitt(gruen):
     zeilen = bereich(hell[:, spalten[0]:spalten[1]].mean(1))
     if zeilen is None:
         return None
-    return zeilen[0] * k, zeilen[1] * k, spalten[0] * k, spalten[1] * k
+    a = tuple(int(v) * k for v in (*zeilen, *spalten))
+    # Anteile am Bild, damit es auch bei der verzerrten 5:4-Vorschau stimmt
+    h, b = (a[1] - a[0]) / hoehe, (a[3] - a[2]) / breite
+    return a if h * b > 0.4 and 0.6 < b / h * 4 / 3 < 1.7 else None
 
 
 def verbinden(lang, kurz):
     """Ersetzt in `lang` die Stellen mit uebersteuertem Blau durch die kurze Aufnahme."""
+    if (kurz[::4, ::4, 2] > VOLL - 30).mean() > 0.02:
+        hinweis("Kurze Aufnahme ist selbst zu hell, sie wird nicht verwendet.")
+        return False
     anteil = np.clip((lang[..., 2] - (VOLL - 50)) / 30, 0, 1)
+    probe = lang[::4, ::4].copy()
     for c in range(3):
-        l, k = lang[::4, ::4, c], kurz[::4, ::4, c]
+        l, k = probe[..., c], kurz[::4, ::4, c]
         # Mittlere Helligkeiten, in denen beide Aufnahmen gut belichtet sind
-        gut = (lang[::4, ::4, 2] < VOLL - 60) & (lang[::4, ::4, 2] > 80) & (k > 5)
+        gut = (probe[..., 2] < VOLL - 60) & (probe[..., 2] > 80) & (k > 5)
         if gut.sum() < 500:
-            print("  Hinweis: Kurze Aufnahme passt nicht dazu, sie wird nicht verwendet.")
+            hinweis("Kurze Aufnahme passt nicht dazu, sie wird nicht verwendet.")
             return False
         lang[..., c] += anteil * (kurz[..., c] * np.median(l[gut] / k[gut]) - lang[..., c])
     return True
 
 
-def entwickeln(yuyv, licht, opt, kurz=None):
+def farben(yuyv, licht, kurz=None):
+    """Rohbild mit ausgeglichener Lampenfarbe. Gibt (rgb, ausschnitt, anteil_uebersteuert)."""
     rgb = nach_rgb(yuyv)
+    ausschnitt = finde_ausschnitt(rgb[..., 1])
     ueber = np.clip((rgb[..., 2] - (VOLL - 30)) / 15, 0, 1)    # Blau am Anschlag
-    gruen = rgb[..., 1].copy()
     if kurz is not None and verbinden(rgb, nach_rgb(kurz)):
         ueber[:] = 0
-    if (ueber > 0.5).mean() > 0.05:
-        print("  Hinweis: Blau ist stellenweise uebersteuert, helle Flaechen koennen Farbstiche haben.")
     rgb /= licht
     # Wo Blau am Anschlag ist, stimmt auch Rot nicht mehr (rosa Lichter). Dort neutral ziehen.
     rgb[..., 0] += ueber * (np.minimum(rgb[..., 0], rgb[..., 1]) - rgb[..., 0])
     rgb[..., 2] += ueber * (np.maximum(rgb[..., 2], rgb[..., 1]) - rgb[..., 2])
+    return rgb, ausschnitt, float((ueber > 0.5).mean())
 
-    if not opt.ganz:
-        a = finde_ausschnitt(gruen)
-        passt = False
-        if a:
-            h, b = a[1] - a[0], a[3] - a[2]
-            passt = h * b > 0.4 * BREITE * HOEHE and 0.6 < b / h < 1.7
-            if a[2] == 0 or a[3] >= BREITE - 8:
-                print("  Hinweis: Das Dia reicht bis an den Bildrand. Halter etwas verschieben?")
-        if passt:
-            rand = 16
-            rgb = rgb[a[0] + rand:a[1] - rand, a[2] + rand:a[3] - rand]
-        else:
-            print("  Hinweis: Diarahmen nicht sicher erkannt, Bild bleibt unbeschnitten.")
 
-    weiss = max(np.percentile(rgb.max(-1)[::4, ::4], 99.5), 1.0)
+def zuschneiden(feld, ausschnitt):
+    """Ausschnitt ohne den unscharfen Rand des Diarahmens."""
+    if ausschnitt is None:
+        return feld
+    oben, unten, links, rechts = ausschnitt
+    rand = max(1, round(feld.shape[1] / 108))
+    return feld[oben + rand:unten - rand, links + rand:rechts - rand]
+
+
+def toene(rgb, opt, messfeld=None):
+    """Schwarz- und Weisspunkt, Helligkeit, Mitteltoene und Farbe. Ergibt 8-Bit-RGB."""
+    probe = (rgb if messfeld is None else messfeld)[::4, ::4]
+    weiss = max(np.percentile(probe.max(-1), 99.5), 1.0)
     # Schwarzwert je Farbe angleichen (begrenzt), sonst werden Schatten braun.
-    schwarz = np.percentile(rgb[::4, ::4], 0.5, axis=(0, 1))
+    schwarz = np.percentile(probe, 0.5, axis=(0, 1))
     schwarz = np.clip(schwarz, -0.06 * weiss, 0.06 * weiss).astype(np.float32)
-    rgb = (rgb - schwarz) * (weiss / (weiss - schwarz))
-    x = np.clip(rgb / max(weiss, 1.0) * 2.0 ** opt.heller, 0, 1)
+    faktor = 2.0 ** opt.heller / (weiss - schwarz)
+    faktor = faktor * np.array([1 + 0.25 * opt.waerme, 1, 1 - 0.25 * opt.waerme])
+    x = np.clip((rgb - schwarz) * faktor.astype(np.float32), 0, 1)
     # Die Kamera liefert schon Gamma 1.5; mit 1.45 ergibt das zusammen etwa 2.2 (sRGB).
-    x = x ** (1 / opt.gamma)
-    bild = Image.fromarray((x * 255 + 0.5).astype(np.uint8))
+    x = x ** np.float32(1 / opt.gamma)
+    if opt.saettigung != 1:
+        grau = (x @ np.array([0.299, 0.587, 0.114], np.float32))[..., None]
+        x = np.clip(grau + (x - grau) * np.float32(opt.saettigung), 0, 1)
+    return (x * 255 + 0.5).astype(np.uint8)
+
+
+def ausrichten(bild, opt):
     if opt.spiegeln:
         bild = bild.transpose(Image.FLIP_LEFT_RIGHT)
     if opt.drehen:
@@ -327,19 +359,35 @@ def entwickeln(yuyv, licht, opt, kurz=None):
     return bild
 
 
-def speichern(bild, opt):
-    ziel = os.path.join(ORDNER, "scans")
-    os.makedirs(ziel, exist_ok=True)
-    endung = ".png" if opt.png else ".jpg"
-    basis = os.path.join(ziel, datetime.datetime.now().strftime("dia-%Y%m%d-%H%M%S"))
-    name, nummer = basis + endung, 2
-    while os.path.exists(name):         # nie einen vorhandenen Scan ueberschreiben
-        name, nummer = f"{basis}-{nummer}{endung}", nummer + 1
-    if opt.png:
-        bild.save(name)
-    else:
-        bild.save(name, quality=95, subsampling=0)
-    return name
+def entwickeln(yuyv, licht, opt, kurz=None):
+    rgb, ausschnitt, ueber = farben(yuyv, licht, kurz)
+    if ueber > 0.05:
+        hinweis("Blau ist stellenweise uebersteuert, helle Flaechen koennen Farbstiche haben.")
+    if ausschnitt is None:
+        hinweis("Diarahmen nicht sicher erkannt, Bild bleibt unbeschnitten.")
+    elif ausschnitt[3] - ausschnitt[2] < 0.8 * rgb.shape[1]:
+        hinweis("Das Dia liegt versetzt oder ist hochkant. Sitzt der Halter richtig?")
+    messfeld = zuschneiden(rgb, ausschnitt)
+    feld = toene(rgb if opt.ganz else messfeld, opt, messfeld)
+    return ausrichten(Image.fromarray(feld), opt)
+
+
+def speichern(bild, pfad, qualitaet=95):
+    """Speichert als JPEG, PNG oder TIFF, je nach Endung."""
+    os.makedirs(os.path.dirname(pfad), exist_ok=True)
+    art = {".jpg": dict(quality=qualitaet, subsampling=0),
+           ".tif": dict(compression="tiff_lzw")}.get(os.path.splitext(pfad)[1].lower(), {})
+    bild.save(pfad, dpi=(1800, 1800), **art)
+    return pfad
+
+
+def neuer_pfad(png):
+    endung = ".png" if png else ".jpg"
+    basis = os.path.join(ORDNER, "scans", datetime.datetime.now().strftime("dia-%Y%m%d-%H%M%S"))
+    pfad, nummer = basis + endung, 2
+    while os.path.exists(pfad):         # nie einen vorhandenen Scan ueberschreiben
+        pfad, nummer = f"{basis}-{nummer}{endung}", nummer + 1
+    return pfad
 
 
 def main():
@@ -351,6 +399,8 @@ def main():
                    help="Bild aufhellen, z. B. 0.5 (negativ: abdunkeln)")
     p.add_argument("--gamma", type=float, default=1.45,
                    help="Mitteltoene, groesser = heller, Standard 1.45")
+    p.add_argument("--saettigung", type=float, default=1, help="Farbsaettigung, 0 = schwarzweiss")
+    p.add_argument("--waerme", type=float, default=0, help="-1 (kuehler) bis 1 (waermer)")
     p.add_argument("--drehen", type=int, choices=[90, 180, 270], help="im Uhrzeigersinn drehen")
     p.add_argument("--spiegeln", action="store_true", help="falls das Dia seitenverkehrt liegt")
     p.add_argument("--ganz", action="store_true", help="Diarahmen nicht abschneiden")
@@ -362,8 +412,7 @@ def main():
     geraet = finde_scanner()
     print("Scanner:", geraet)
     try:
-        for name, wert in EINSTELLUNGEN:
-            v4l2(geraet, f"--set-ctrl={name}={wert}")
+        vorbereiten(geraet)
         bedienung = Bedienung(geraet)
         if opt.kalibrieren:
             kalibrieren(geraet, bedienung)
@@ -381,13 +430,10 @@ def main():
             else:
                 print("  scanne ...")
                 normal, kurz = aufnehmen(geraet, opt.bilder), None
-            print("  gespeichert:", speichern(entwickeln(normal, licht, opt, kurz), opt))
+            bild = entwickeln(normal, licht, opt, kurz)
+            print("  gespeichert:", speichern(bild, neuer_pfad(opt.png)))
     finally:
-        for name, wert in STANDARD:
-            try:
-                v4l2(geraet, f"--set-ctrl={name}={wert}")
-            except ScanFehler:
-                pass
+        zuruecksetzen(geraet)
 
 
 if __name__ == "__main__":
