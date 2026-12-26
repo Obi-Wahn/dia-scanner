@@ -30,7 +30,7 @@ BREITE, HOEHE = 2592, 1944
 SAETTIGUNG = 4
 FAKTOR_CB, FAKTOR_CR = 3.0 / SAETTIGUNG, 2.76 / SAETTIGUNG
 SCHWARZ = np.array([5, 9, 9], np.float32)
-WEISS_STANDARD = np.array([29, 58, 153], np.float32)   # Lampe ohne Dia, R:G:B
+WEISS_STANDARD = np.array([33, 57, 149], np.float32)   # Lampe ohne Dia, R:G:B
 VOLL = 246.0                                           # hoechster Wert der Kamera
 
 EINSTELLUNGEN = [("white_balance_automatic", 0), ("white_balance_temperature", 6500),
@@ -103,7 +103,7 @@ def aufnehmen(geraet, anzahl):
 
 
 def nach_rgb(yuyv):
-    """YUYV in lineare RGB-Werte wandeln, Schwarzwert abgezogen."""
+    """YUYV in RGB-Werte (Kamera-Gamma 1.5) wandeln, Schwarzwert abgezogen."""
     y = 1.164 * (yuyv[..., 0] - 16)
 
     def farbe(ebene, faktor):
@@ -212,6 +212,7 @@ def entwickeln(yuyv, licht, opt):
     schwarz = np.clip(schwarz, -0.06 * weiss, 0.06 * weiss).astype(np.float32)
     rgb = (rgb - schwarz) * (weiss / (weiss - schwarz))
     x = np.clip(rgb / max(weiss, 1.0) * 2.0 ** opt.heller, 0, 1)
+    # Die Kamera liefert schon Gamma 1.5; mit 1.45 ergibt das zusammen etwa 2.2 (sRGB).
     x = x ** (1 / opt.gamma)
     bild = Image.fromarray((x * 255 + 0.5).astype(np.uint8))
     if opt.spiegeln:
@@ -241,7 +242,8 @@ def main():
     p.add_argument("--kalibrieren", action="store_true", help="Lampe ohne Diahalter einmessen")
     p.add_argument("--heller", type=float, default=0, metavar="EV",
                    help="Bild aufhellen, z. B. 0.5 (negativ: abdunkeln)")
-    p.add_argument("--gamma", type=float, default=1.8, help="Mitteltoene, Standard 1.8")
+    p.add_argument("--gamma", type=float, default=1.45,
+                   help="Mitteltoene, groesser = heller, Standard 1.45")
     p.add_argument("--drehen", type=int, choices=[90, 180, 270], help="im Uhrzeigersinn drehen")
     p.add_argument("--spiegeln", action="store_true", help="falls das Dia seitenverkehrt liegt")
     p.add_argument("--ganz", action="store_true", help="Diarahmen nicht abschneiden")

@@ -47,7 +47,7 @@ Dia einlegen, Enter drücken, auf „gespeichert“ warten, nächstes Dia einleg
 | --- | --- |
 | `--kalibrieren` | Lampe ohne Diahalter einmessen |
 | `--heller EV` | Bild aufhellen, z. B. `0.5` (negativ: abdunkeln) |
-| `--gamma WERT` | Mitteltöne, Standard `1.8` |
+| `--gamma WERT` | Mitteltöne, größer bedeutet heller, Standard `1.45` |
 | `--drehen 90\|180\|270` | im Uhrzeigersinn drehen |
 | `--spiegeln` | falls das Dia seitenverkehrt liegt |
 | `--ganz` | Diarahmen nicht abschneiden |
@@ -66,6 +66,7 @@ Diese Skripte werden zum Scannen nicht gebraucht. Sie dienen dazu, Farbkorrektur
 
 - `dia-messen.sh` nimmt Messbilder mit verschiedenen Einstellungen auf, einmal ohne Diahalter und einmal mit Dia.
 - `dia-regler.sh` probiert die Kameraregler an einem eingelegten Dia durch.
+- `dia-belichtung.sh` sucht einen Weg, den Scanner kürzer belichten zu lassen als die Automatik.
 
 ## Datenschutz
 

@@ -4,6 +4,7 @@ kalibrierung.npz
 .aufnahme-*/
 messung.*/
 regler.*/
+belichtung.*/
 *.raw
 *.npz
 *.tar.gz
