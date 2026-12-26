@@ -90,6 +90,7 @@ class Abbruch(Exception):
 class DiaErkennung:
     """Erkennt im Live-Bild, ob ein neues Dia ruhig und richtig im Fenster liegt."""
     RUHE = 2.5              # Sekunden; so lange braucht auch die Belichtungsautomatik
+    MOTIV = 0.06            # Mindestkontrast; leere Halterung bis 0.02, gemessene Dias ab 0.25
     NEU = 0.10              # Mindestunterschied zum zuletzt gescannten Dia
 
     def __init__(self):
@@ -99,6 +100,19 @@ class DiaErkennung:
 
     def neu_beginnen(self):
         self.verlauf.clear()
+
+    @staticmethod
+    def kontrast(g, ausschnitt):
+        """Helligkeitsunterschiede im Ausschnitt, ohne den gleichmäßigen Abfall der Lampe."""
+        oben, unten, links, rechts = ausschnitt
+        h, b = (unten - oben) // 8, (rechts - links) // 12      # Abstand zum Rahmen
+        g = g[oben + h:unten - h, links + b:rechts - b]
+        g = g[:g.shape[0] // 12 * 12, :g.shape[1] // 16 * 16]
+        werte = g.reshape(12, g.shape[0] // 12, 16, g.shape[1] // 16).mean((1, 3)).ravel()
+        y, x = (n.ravel() for n in np.mgrid[-1:1:12j, -1:1:16j])
+        lampe = np.stack([np.ones_like(x), x, y, x * y, x * x, y * y], -1)
+        rest = werte - lampe @ np.linalg.lstsq(lampe, werte, rcond=None)[0]
+        return rest.std() / max(werte.mean(), 1e-3)
 
     def bild(self, rgb, ausschnitt, hell, jetzt):
         g = np.maximum(rgb[..., 1], 0)
@@ -111,7 +125,7 @@ class DiaErkennung:
         # denn der Rahmen kann oben spiegeln, dann reicht der Ausschnitt trotz Dia bis zum Rand.
         dunkel, licht = np.percentile(g[::4, ::4], (2, 98))
         rand = dunkel < 0.25 * licht
-        motiv = rand and klein[3:-3, 3:-3].std() > 0.05
+        motiv = rand and ausschnitt is not None and self.kontrast(g, ausschnitt) > self.MOTIV
         # Ein Hochkant-Dia lässt links und rechts viel Rahmen frei, ein halb eingeschobenes nicht
         self.hochkant = bool(motiv and 0.5 < rechts - links < 0.8 and links > 0.08 and rechts < 0.92)
         self.da = bool(motiv and rechts - links > 0.7 and not self.hochkant)
