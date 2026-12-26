@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Dia-Scanner</title>
+  <defs>
+    <linearGradient id="rahmen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#d9dce3"/>
+    </linearGradient>
+    <linearGradient id="himmel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#28407e"/>
+      <stop offset="0.55" stop-color="#e8674f"/>
+      <stop offset="1" stop-color="#ffc45c"/>
+    </linearGradient>
+    <clipPath id="fenster"><rect x="18" y="30" width="92" height="66" rx="5"/></clipPath>
+  </defs>
+  <!-- Diarahmen -->
+  <rect x="8" y="11" width="112" height="112" rx="15" fill="#1c2333" opacity="0.28"/>
+  <rect x="8" y="7" width="112" height="112" rx="15" fill="#8d94a5"/>
+  <rect x="10" y="9" width="108" height="108" rx="13" fill="url(#rahmen)"/>
+  <!-- Bild im Fenster -->
+  <g clip-path="url(#fenster)">
+    <rect x="18" y="30" width="92" height="66" fill="url(#himmel)"/>
+    <circle cx="80" cy="52" r="11" fill="#fff0b8"/>
+    <path d="M18 80 L44 48 L64 72 L77 62 L110 86 V96 H18 Z" fill="#232c52"/>
+  </g>
+  <rect x="18" y="30" width="92" height="66" rx="5" fill="none" stroke="#4a5266" stroke-width="3"/>
+  <!-- Scanlinie -->
+  <rect x="12" y="75" width="104" height="8" rx="3.5" fill="#12b5a6"/>
+  <rect x="16" y="77.5" width="96" height="3" rx="1.25" fill="#d6fffa"/>
+</svg>

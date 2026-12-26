@@ -36,6 +36,8 @@ kern = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(kern)
 
 EINSTELLUNGEN = os.path.join(ORDNER, "dia-gui.json")
+SYMBOL = os.path.join(ORDNER, "dia-scanner.svg")
+STARTER = "dia-scanner"             # Name der .desktop-Datei, daran erkennt der Desktop das Fenster
 BILD_STANDARD = dict(heller=0.0, gamma=1.45, saettigung=1.0, waerme=0.0)
 STANDARD = dict(BILD_STANDARD, drehen=0, spiegeln=False, ganz=False, bilder=4, automatik=False,
                 ordner=os.path.join(ORDNER, "scans"), name="dia", aufgenommen="", format="jpg", qualitaet=95)
@@ -784,20 +786,36 @@ class Fenster(Gtk.ApplicationWindow):
 
 
 def starter_anlegen():
-    ziel = os.path.join(GLib.get_user_data_dir(), "applications", "dia-scanner.desktop")
+    datei = STARTER + ".desktop"
+    ziel = os.path.join(GLib.get_user_data_dir(), "applications", datei)
     os.makedirs(os.path.dirname(ziel), exist_ok=True)
     skript = os.path.abspath(__file__).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    symbol = SYMBOL.replace("\\", "\\\\")
+    inhalt = ("[Desktop Entry]\nType=Application\nName=Dia-Scanner\n"
+              "Comment=Dias mit dem Rollei DF-S 50 SE scannen\n"
+              f'Exec=python3 "{skript}"\nIcon={symbol}\nStartupWMClass={STARTER}\n'
+              "Categories=Graphics;Scanning;\n")
     with open(ziel, "w", encoding="utf-8") as f:
-        f.write("[Desktop Entry]\nType=Application\nName=Dia-Scanner\n"
-                "Comment=Dias mit dem Rollei DF-S 50 SE scannen\n"
-                f'Exec=python3 "{skript}"\nIcon=scanner\nCategories=Graphics;Scanning;\n')
+        f.write(inhalt)
     print("Menüeintrag angelegt:", ziel)
+    schreibtisch = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DESKTOP)
+    kopie = os.path.join(schreibtisch, datei) if schreibtisch else None
+    if kopie and os.path.isfile(kopie):
+        with open(kopie, "w", encoding="utf-8") as f:
+            f.write(inhalt)
+        print("Schreibtisch-Symbol aktualisiert:", kopie)
 
 
 def main():
     if "--starter" in sys.argv:
         starter_anlegen()
         return
+    GLib.set_prgname(STARTER)
+    Gdk.set_program_class(STARTER)
+    try:
+        Gtk.Window.set_default_icon_from_file(SYMBOL)
+    except GLib.Error:
+        pass                            # ohne SVG-Unterstützung bleibt das allgemeine Symbol
     app = Gtk.Application(application_id="de.diascanner.Gui")
     app.connect("activate", lambda a: (a.get_active_window() or Fenster(a)).present())
     app.run(None)
