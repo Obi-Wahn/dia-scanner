@@ -470,7 +470,7 @@ class Bildflaeche(Gtk.ScrolledWindow):
     def __init__(self, text):
         super().__init__(hscrollbar_policy=Gtk.PolicyType.EXTERNAL,
                          vscrollbar_policy=Gtk.PolicyType.EXTERNAL)
-        self.set_size_request(480, 340)
+        self.set_size_request(480, 190)
         self.get_style_context().add_class("bildflaeche")
         self.pixbuf = None
         self.masse = None
