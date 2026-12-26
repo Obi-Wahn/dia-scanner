@@ -521,23 +521,40 @@ def finde_ausschnitt(gruen):
     hoehe, breite = gruen.shape
     k = max(1, round(breite / 324))
     g = gruen[:hoehe // k * k, :breite // k * k].reshape(hoehe // k, k, breite // k, k).mean((1, 3))
-    hell = g > max(4.0, 0.06 * np.percentile(g, 98))
 
-    def bereich(anteil):
-        # Aeusserste helle Stellen; dunkle Motive in der Mitte teilen das Bild so nicht
-        an = np.flatnonzero(anteil > 0.12)
-        return (an[0], an[-1] + 1) if an.size else None
+    def fenster(hell):
+        def bereich(anteil):
+            # Aeusserste helle Stellen; dunkle Motive in der Mitte teilen das Bild so nicht
+            an = np.flatnonzero(anteil > 0.12)
+            return (an[0], an[-1] + 1) if an.size else None
 
-    spalten = bereich(hell.mean(0))
-    if spalten is None:
+        spalten = bereich(hell.mean(0))
+        zeilen = bereich(hell[:, spalten[0]:spalten[1]].mean(1)) if spalten else None
+        return tuple(int(v) * k for v in (*zeilen, *spalten)) if zeilen else None
+
+    def format_von(a):
+        # Anteile am Bild, damit es auch bei der verzerrten 5:4-Vorschau stimmt
+        h, b = (a[1] - a[0]) / hoehe, (a[3] - a[2]) / breite
+        return h * b, b / h * 4 / 3
+
+    weiss = np.percentile(g, 98)
+    a = fenster(g > max(4.0, 0.06 * weiss))
+    if a is None:
         return None
-    zeilen = bereich(hell[:, spalten[0]:spalten[1]].mean(1))
-    if zeilen is None:
-        return None
-    a = tuple(int(v) * k for v in (*zeilen, *spalten))
-    # Anteile am Bild, damit es auch bei der verzerrten 5:4-Vorschau stimmt
-    h, b = (a[1] - a[0]) / hoehe, (a[3] - a[2]) / breite
-    return a if h * b > 0.4 and 0.6 < b / h * 4 / 3 < 1.7 else None
+    seiten = format_von(a)[1]
+    if 1.05 < seiten < 1.4 or seiten > 1.55:
+        # Kein Kleinbildformat: Ein dunkler Bildrand sieht aus wie Diarahmen. Der Rahmen ist
+        # aber noch dunkler, darum an der zu kurzen Seite empfindlicher suchen.
+        fein = fenster(g > np.percentile(g, 1) + max(1.5, 0.007 * weiss))
+        if fein:
+            oben, unten, links, rechts = a
+            if seiten < 1.4:
+                links, rechts = min(links, fein[2]), max(rechts, fein[3])
+            else:
+                oben, unten = min(oben, fein[0]), max(unten, fein[1])
+            a = oben, unten, links, rechts
+    flaeche, seiten = format_von(a)
+    return a if flaeche > 0.4 and 0.6 < seiten < 1.7 else None
 
 
 def verbinden(lang, kurz):
@@ -547,26 +564,33 @@ def verbinden(lang, kurz):
         return False
     hell = lang.max(-1)
     anteil = np.clip((hell - (VOLL - 50)) / 30, 0, 1)
-    probe, hell = lang[::4, ::4].copy(), hell[::4, ::4]
+    probe, kprobe, hell = lang[::4, ::4], kurz[::4, ::4], hell[::4, ::4]
     # Mittlere Helligkeiten, in denen beide Aufnahmen gut belichtet sind
-    mittel = (hell < VOLL - 60) & (hell > 80)
+    gut = (hell < VOLL - 60) & (hell > 40) & (kprobe.max(-1) > 5)
+    if gut.sum() < 500:
+        hinweis("Kurze Aufnahme passt nicht dazu, sie wird nicht verwendet.")
+        return False
+    l, k = probe[gut], kprobe[gut]
+    # Alle Farben sind gleich viel laenger belichtet. Kleine Fehler beim Schwarzwert faengt
+    # der Versatz je Farbe ab, sonst bekaemen die hellen Stellen einen Farbstich.
+    dl, dk = l - l.mean(0), k - k.mean(0)
+    faktor = (dl * dl).sum() / max((dl * dk).sum(), 1e-3)
+    if not 1 < faktor < 100:
+        hinweis("Kurze Aufnahme passt nicht dazu, sie wird nicht verwendet.")
+        return False
+    versatz = np.median(l - faktor * k, axis=0)
     for c in range(3):
-        l, k = probe[..., c], kurz[::4, ::4, c]
-        gut = mittel & (k > 5)
-        if gut.sum() < 500:
-            hinweis("Kurze Aufnahme passt nicht dazu, sie wird nicht verwendet.")
-            return False
-        lang[..., c] += anteil * (kurz[..., c] * np.median(l[gut] / k[gut]) - lang[..., c])
+        lang[..., c] += anteil * (kurz[..., c] * faktor + versatz[c] - lang[..., c])
     return True
 
 
 def farben(yuyv, licht, kurz=None):
     """Rohbild mit ausgeglichener Lampenfarbe. Gibt (rgb, ausschnitt, anteil_uebersteuert)."""
     rgb = nach_rgb(yuyv)
-    ausschnitt = finde_ausschnitt(rgb[..., 1])
     ueber = np.clip((rgb[..., 2] - (VOLL - 30)) / 15, 0, 1)    # Blau am Anschlag
     if kurz is not None and verbinden(rgb, nach_rgb(kurz)):
         ueber[:] = 0
+    ausschnitt = finde_ausschnitt(rgb[..., 1])
     entmischen(rgb)
     rgb /= licht
     # Wo Blau am Anschlag ist, stimmt auch Rot nicht mehr (rosa Lichter). Dort neutral ziehen.
