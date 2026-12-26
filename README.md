@@ -46,15 +46,8 @@ Beim ersten Mal auf „Kalibrieren“ klicken und den Anweisungen folgen. Danach
 
 - Live-Bild mit Reglern für Helligkeit, Mitteltöne, Farbe und Wärme
 - Serien-Scan: scannt von selbst, sobald ein neues Dia ruhig im Fenster liegt
-- den gelben Ausschnittrahmen mit der Maus ziehen, im Live-Bild oder nach dem Scan
 - Speichern als JPEG, PNG oder TIFF, mit eigenem Ordner, Datum, Name und fortlaufender Nummer
 - den letzten Scan mit geänderten Reglern neu speichern, ohne noch einmal zu scannen
-
-### Ausschnitt korrigieren
-
-Der gelbe Rahmen zeigt, was gespeichert wird. Seine Kanten und Ecken lassen sich im Live-Bild mit der Maus ziehen, in der Mitte angefasst wandert er als Ganzes. Findet das Programm keinen Rahmen, zieht man mit der Maus einen neuen auf. Ein selbst gezogener Rahmen gilt, bis ein anderes Dia zu sehen ist, danach sucht das Programm wieder selbst. Mit „Rahmen für alle Dias behalten“ bleibt er bestehen.
-
-Nach dem Scan öffnet „Ausschnitt ändern …“ das unbeschnittene Bild. „Ausschnitt übernehmen“ ersetzt dann die Datei, ohne neu zu scannen. Das geht nur beim jeweils letzten Scan. „Rahmen wieder automatisch“ sucht den Rahmen neu, im Live-Bild und auch hier.
 
 ### Dateinamen
 

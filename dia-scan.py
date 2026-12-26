@@ -690,28 +690,14 @@ def farben(yuyv, licht, kurz=None):
     return rgb, ausschnitt, float((ueber > 0.5).mean())
 
 
-def rahmen_von(ausschnitt, form):
-    """Ausschnitt ohne den unscharfen Rand des Diarahmens.
-
-    Gibt (links, oben, rechts, unten) als Anteile am Bild zurueck. So passt ein im
-    Live-Bild gezogener Rahmen auch zur vollen Aufloesung.
-    """
+def zuschneiden(feld, ausschnitt):
+    """Ausschnitt ohne den unscharfen Rand des Diarahmens."""
     if ausschnitt is None:
-        return None
-    oben, unten, links, rechts = ausschnitt
-    hoehe, breite = form[:2]
-    rand = max(1, round(breite / 108))
-    # Oben mehr, dort spiegelt die Rahmenkante
-    return ((links + rand) / breite, (oben + round(1.5 * rand)) / hoehe,
-            (rechts - rand) / breite, (unten - rand) / hoehe)
-
-
-def zuschneiden(feld, rahmen):
-    if rahmen is None:
         return feld
-    hoehe, breite = feld.shape[:2]
-    links, oben, rechts, unten = rahmen
-    return feld[round(oben * hoehe):round(unten * hoehe), round(links * breite):round(rechts * breite)]
+    oben, unten, links, rechts = ausschnitt
+    rand = max(1, round(feld.shape[1] / 108))
+    # Oben mehr, dort spiegelt die Rahmenkante
+    return feld[oben + round(1.5 * rand):unten - rand, links + rand:rechts - rand]
 
 
 def toene(rgb, opt, messfeld=None):
@@ -740,46 +726,17 @@ def ausrichten(bild, opt):
     return bild
 
 
-def rahmen_ausrichten(rahmen, opt):
-    """Rechnet einen Rahmen so um, dass er auf das Ergebnis von ausrichten() passt."""
-    links, oben, rechts, unten = rahmen
-    if opt.spiegeln:
-        links, rechts = 1 - rechts, 1 - links
-    for _ in range((opt.drehen or 0) // 90):
-        links, oben, rechts, unten = 1 - unten, links, 1 - oben, rechts
-    return links, oben, rechts, unten
-
-
-def rahmen_zurueckrechnen(rahmen, opt):
-    """Umkehrung von rahmen_ausrichten()."""
-    links, oben, rechts, unten = rahmen
-    for _ in range((opt.drehen or 0) // 90):
-        links, oben, rechts, unten = oben, 1 - rechts, unten, 1 - links
-    if opt.spiegeln:
-        links, rechts = 1 - rechts, 1 - links
-    return links, oben, rechts, unten
-
-
-def entwickeln(yuyv, licht, opt, kurz=None, rahmen=None):
-    """Gibt das fertige Bild und den benutzten Rahmen zurueck.
-
-    Ohne `rahmen` wird der Ausschnitt automatisch gesucht. Wird nichts gefunden, ist der
-    zurueckgegebene Rahmen None.
-    """
+def entwickeln(yuyv, licht, opt, kurz=None):
     rgb, ausschnitt, ueber = farben(yuyv, licht, kurz)
     if ueber > 0.05:
         hinweis("Blau ist stellenweise uebersteuert, helle Flaechen koennen Farbstiche haben.")
-    if rahmen is not None:
-        pass                            # von Hand gewaehlt, die Erkennung zaehlt nicht
-    elif ausschnitt is None:
+    if ausschnitt is None:
         hinweis("Diarahmen nicht sicher erkannt, Bild bleibt unbeschnitten.")
     elif ausschnitt[3] - ausschnitt[2] < 0.8 * rgb.shape[1]:
         hinweis("Das Dia liegt versetzt oder ist hochkant. Sitzt der Halter richtig?")
-    if rahmen is None:
-        rahmen = rahmen_von(ausschnitt, rgb.shape)
-    messfeld = zuschneiden(rgb, rahmen)
+    messfeld = zuschneiden(rgb, ausschnitt)
     feld = toene(rgb if opt.ganz else messfeld, opt, messfeld)
-    return ausrichten(Image.fromarray(feld), opt), rahmen
+    return ausrichten(Image.fromarray(feld), opt)
 
 
 def lies_datum(text):
@@ -878,7 +835,7 @@ def main():
             else:
                 print("  scanne ...")
                 normal, kurz = aufnehmen(scanner, opt.bilder), None
-            bild, _ = entwickeln(normal, licht, opt, kurz)
+            bild = entwickeln(normal, licht, opt, kurz)
             print("  gespeichert:", speichern(bild, neuer_pfad(opt.png)))
     finally:
         scanner.schliessen()
