@@ -590,10 +590,10 @@ def finde_ausschnitt(gruen):
     k = max(1, round(breite / 324))
     g = gruen[:hoehe // k * k, :breite // k * k].reshape(hoehe // k, k, breite // k, k).mean((1, 3))
 
-    def fenster(hell):
+    def fenster(hell, mindestens):
         def bereich(anteil):
             # Aeusserste helle Stellen; dunkle Motive in der Mitte teilen das Bild so nicht
-            an = np.flatnonzero(anteil > 0.12)
+            an = np.flatnonzero(anteil > mindestens)
             return (an[0], an[-1] + 1) if an.size else None
 
         spalten = bereich(hell.mean(0))
@@ -606,17 +606,18 @@ def finde_ausschnitt(gruen):
         return h * b, b / h * 4 / 3
 
     weiss = np.percentile(g, 98)
-    a = fenster(g > max(4.0, 0.06 * weiss))
+    a = fenster(g > max(4.0, 0.06 * weiss), 0.12)
     if a is None:
         return None
     seiten = format_von(a)[1]
-    if 1.05 < seiten < 1.4 or seiten > 1.55:
+    if 1.05 < seiten < 1.48 or seiten > 1.55:
         # Kein Kleinbildformat: Ein dunkler Bildrand sieht aus wie Diarahmen. Der Rahmen ist
-        # aber noch dunkler, darum an der zu kurzen Seite empfindlicher suchen.
-        fein = fenster(g > np.percentile(g, 1) + max(1.5, 0.007 * weiss))
+        # aber noch dunkler, darum an der zu kurzen Seite empfindlicher suchen. Streulicht
+        # neben hellen Stellen reicht nur an einem Teil der Kante so weit.
+        fein = fenster(g > np.percentile(g, 1) + max(1.5, 0.0105 * weiss), 0.4)
         if fein:
             oben, unten, links, rechts = a
-            if seiten < 1.4:
+            if seiten < 1.48:
                 links, rechts = min(links, fein[2]), max(rechts, fein[3])
             else:
                 oben, unten = min(oben, fein[0]), max(unten, fein[1])
@@ -678,7 +679,9 @@ def zuschneiden(feld, ausschnitt):
         return feld
     oben, unten, links, rechts = ausschnitt
     rand = max(1, round(feld.shape[1] / 108))
-    return feld[oben + rand:unten - rand, links + rand:rechts - rand]
+    # Oben und unten mehr, dort spiegelt die Rahmenkante, und das Dia liegt oft leicht schief
+    hoch = max(1, round(feld.shape[0] / 54))
+    return feld[oben + hoch:unten - hoch, links + rand:rechts - rand]
 
 
 def toene(rgb, opt, messfeld=None):
