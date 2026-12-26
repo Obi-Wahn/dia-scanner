@@ -9,7 +9,9 @@ Alle Dateien landen im Ordner dieses Skripts (Bilder in scans/).
 Braucht: v4l-utils, python3-numpy, python3-pillow (Mint: python3-pil).
 """
 import argparse
+import ctypes
 import datetime
+import fcntl
 import glob
 import os
 import re
@@ -17,7 +19,6 @@ import select
 import struct
 import subprocess
 import sys
-import tempfile
 import time
 
 import numpy as np
@@ -35,6 +36,12 @@ FAKTOR_CB, FAKTOR_CR = 3.0 / SAETTIGUNG, 2.76 / SAETTIGUNG
 SCHWARZ = np.array([5, 9, 9], np.float32)
 WEISS_STANDARD = np.array([33, 57, 149], np.float32)   # Lampe ohne Dia, R:G:B
 VOLL = 246.0                                           # hoechster Wert der Kamera
+
+# Verstaerkung am Bildsensor fuer Rot, Gruen, Blau (8 = einfach). Ab Werk ist Blau am
+# staerksten verstaerkt, obwohl die Lampe schon blau ist. DIREKT gleicht die Lampe aus.
+WERK, DIREKT = (8, 9, 12), (23, 15, 8)
+VORSCHAU = (1280, 1024)
+ZEILEN_VERHAELTNIS = 3.8        # so viel laenger belichtet eine Zeile bei voller Aufloesung
 
 EINSTELLUNGEN = [("white_balance_automatic", 0), ("white_balance_temperature", 6500),
                  ("saturation", SAETTIGUNG), ("auto_exposure", 3)]
@@ -71,6 +78,204 @@ def finde_scanner():
         if "ID_VENDOR_ID=0ac8" in info.splitlines():
             return pfad
     raise ScanFehler("Scanner nicht gefunden. Ist er eingesteckt?")
+
+
+class Sensor:
+    """Stellt Belichtungszeit und Farbverstaerkung direkt am Bildsensor ein.
+
+    Geht ueber die UVC-Zusatzschnittstelle, waehrend die Kamera laeuft. Alle Werte sind
+    fluechtig: Nach dem Anstecken gelten wieder die Werkswerte.
+    """
+    GUID = bytes.fromhex("5dc717a91941da11ae0e000d56ac7b4c")
+    ABFRAGE, SETZEN, HOLEN = 0xC0107521, 0x01, 0x81     # UVCIOC_CTRL_QUERY, SET_CUR, GET_CUR
+    REGISTER = 4                # Chip-Register. 5 waere der dauerhafte Speicher: nie benutzen!
+    AUTOMATIK = 0xB04F          # 4 = aus, 7 = an
+    ZEIT, GRUEN1, BLAU, ROT, GRUEN2 = 0x09, 0x2B, 0x2C, 0x2D, 0x2E
+
+    def __init__(self, geraet):
+        self.einheit = self._finde_einheit(geraet)
+        self.fd = os.open(geraet, os.O_RDWR | os.O_NONBLOCK)
+
+    @classmethod
+    def _finde_einheit(cls, geraet):
+        usb = os.path.realpath(f"/sys/class/video4linux/{os.path.basename(geraet)}/device")
+        with open(os.path.join(usb, "..", "descriptors"), "rb") as f:
+            roh = f.read()
+        i = 0
+        while i + 2 < len(roh) and roh[i]:
+            d = roh[i:i + roh[i]]
+            if len(d) >= 20 and d[1] == 0x24 and d[2] == 6 and d[4:20] == cls.GUID:
+                return d[3]
+            i += roh[i]
+        raise ScanFehler("Zusatzschnittstelle nicht vorhanden.")
+
+    def schliessen(self):
+        os.close(self.fd)
+
+    def _anfrage(self, art, daten):
+        puffer = ctypes.create_string_buffer(bytes(daten), 4)
+        try:
+            fcntl.ioctl(self.fd, self.ABFRAGE, struct.pack(
+                "BBBxHxxP", self.einheit, self.REGISTER, art, 4, ctypes.addressof(puffer)))
+        except OSError as e:
+            raise ScanFehler(f"Der Bildsensor laesst sich nicht einstellen: {e.strerror}")
+        return puffer.raw
+
+    def _lesen(self, adresse):
+        self._anfrage(self.SETZEN, [0x00, adresse & 255, adresse >> 8, 0])
+        return self._anfrage(self.HOLEN, [0, 0, 0, 0])[3]
+
+    def _schreiben(self, adresse, wert):
+        self._anfrage(self.SETZEN, [0x20, adresse & 255, adresse >> 8, wert & 255])
+
+    def _waehlen(self, register):
+        self._schreiben(0xB482, self._lesen(0xB482) | 0x80)
+        self._schreiben(0xB446, register & 255)
+        self._schreiben(0xB447, register >> 8)
+        self._schreiben(0xB438, 2)
+
+    def lesen(self, register):
+        self._waehlen(register)
+        self._schreiben(0xB444, 2)
+        for _ in range(50):
+            time.sleep(0.01)
+            status = self._lesen(0xB450)
+            if status & 2:
+                if status & 1:
+                    break
+                return self._lesen(0xB44C) | self._lesen(0xB44D) << 8
+        raise ScanFehler("Der Bildsensor antwortet nicht.")
+
+    def schreiben(self, register, wert):
+        self._waehlen(register)
+        self._schreiben(0xB440, wert & 255)
+        self._schreiben(0xB441, wert >> 8)
+        self._schreiben(0xB444, 1)
+        time.sleep(0.02)
+
+    def passt(self):
+        """Nur bei genau diesem Chip und Bildsensor wird etwas verstellt."""
+        return ((self._lesen(0xB00A), self._lesen(0xB00B)) == (0x8A, 0x33)
+                and self.lesen(0x00) == 0x1801)
+
+    def verstaerken(self, rot, gruen, blau):
+        for register, wert in ((self.GRUEN1, gruen), (self.BLAU, blau),
+                               (self.ROT, rot), (self.GRUEN2, gruen)):
+            self.schreiben(register, wert)
+
+    def automatik(self, an):
+        self._schreiben(self.AUTOMATIK, 7 if an else 4)
+
+
+class Belichtung:
+    """Regelt die Belichtungszeit so, dass die hellsten Stellen knapp unter dem Anschlag liegen."""
+    WARTEN = 4                  # so viele Bilder dauert es, bis eine neue Zeit wirkt
+    LAENGSTE = 2000
+
+    def __init__(self, sensor, zeit):
+        # Die Kamera muss schon laufen, sonst gehen die Werte beim Start verloren.
+        self.sensor = sensor
+        sensor.automatik(False)
+        sensor.verstaerken(*DIREKT)
+        self.setze(zeit)
+
+    def setze(self, zeit):
+        self.zeit = int(np.clip(round(zeit), 1, self.LAENGSTE))
+        self.sensor.schreiben(self.sensor.ZEIT, self.zeit)
+        self.warten = self.WARTEN
+
+    def bild(self, yuyv):
+        """Wertet ein Bild aus. Gibt True zurueck, wenn die Belichtung stimmt."""
+        if self.warten:
+            self.warten -= 1
+            return False
+        probe = np.stack([yuyv[::8, 0::8], yuyv[::8, 1::8]], 2).reshape(-1, 4).astype(np.float32)
+        y = 1.164 * (probe[:, 0] - 16)
+        cb, cr = (probe[:, 1] - 128) * FAKTOR_CB, (probe[:, 3] - 128) * FAKTOR_CR
+        rgb = np.stack([y + 1.596 * cr, y - 0.392 * cb - 0.813 * cr, y + 2.017 * cb])
+        hell = float(np.percentile(rgb.max(0), 99.5))
+        if 190 <= hell <= 226:
+            return True
+        # Am Anschlag ist unbekannt, wie viel zu hell es ist
+        zeit = self.zeit * (0.3 if hell > VOLL - 8 else min(210 / max(hell, 10), 8))
+        if round(np.clip(zeit, 1, self.LAENGSTE)) == self.zeit:
+            return True
+        self.setze(zeit)
+        return False
+
+
+class Kamera:
+    """Laufende Aufnahme, liefert ein Bild nach dem anderen als YUYV-Feld."""
+
+    def __init__(self, geraet, breite, hoehe):
+        self.form = (hoehe, breite, 2)
+        v4l2(geraet, f"--set-fmt-video=width={breite},height={hoehe},pixelformat=YUYV")
+        self.prozess = subprocess.Popen(
+            ["v4l2-ctl", "-d", geraet, "--stream-mmap", "--stream-to=-"], bufsize=0,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def bild(self):
+        feld = np.empty(self.form, np.uint8)
+        ziel, voll = memoryview(feld).cast("B"), 0
+        while voll < len(ziel):
+            if not select.select([self.prozess.stdout], [], [], 20)[0]:
+                raise ScanFehler("Der Scanner liefert kein Bild. Bitte ab- und anstecken.")
+            anzahl = self.prozess.stdout.readinto(ziel[voll:])
+            if not anzahl:
+                raise ScanFehler("Der Scanner liefert kein Bild mehr. "
+                                 "Benutzt ihn gerade ein anderes Programm?")
+            voll += anzahl
+        return feld
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.prozess.terminate()
+        self.prozess.stdout.close()
+        self.prozess.wait()
+
+
+class Scanner:
+    """Der angeschlossene Scanner. `sensor` ist None, wenn nur die Automatik benutzbar ist."""
+
+    def __init__(self, geraet):
+        self.geraet = geraet
+        self.sensor = None
+        self.zeit = 250             # zuletzt passende Belichtungszeit, bezogen auf VORSCHAU
+        vorbereiten(geraet)
+        sensor = None
+        try:
+            sensor = Sensor(geraet)
+            with Kamera(geraet, *VORSCHAU) as kamera:
+                kamera.bild()
+                if sensor.passt():
+                    self.sensor = sensor
+        except (OSError, ScanFehler):
+            pass
+        if self.sensor is None:
+            if sensor:
+                sensor.schliessen()
+            hinweis("Der Bildsensor laesst sich nicht direkt einstellen, "
+                    "die Belichtung regelt die Kamera.")
+
+    @property
+    def verstaerkung(self):
+        return DIREKT if self.sensor else WERK
+
+    def schliessen(self):
+        """Stellt die Werkswerte wieder her."""
+        if self.sensor:
+            try:
+                with Kamera(self.geraet, *VORSCHAU) as kamera:
+                    kamera.bild()
+                    self.sensor.verstaerken(*WERK)
+                    self.sensor.automatik(True)
+            except (OSError, ScanFehler):
+                pass
+            self.sensor.schliessen()
+            self.sensor = None
+        zuruecksetzen(self.geraet)
 
 
 class Bedienung:
@@ -169,48 +374,70 @@ def einregeln(geraet):
         vorher = wert
 
 
-def aufnehmen(geraet, anzahl, regeln=True):
+def _mitteln(kamera, anzahl):
+    summe = np.zeros(kamera.form, np.uint16)
+    for _ in range(anzahl):
+        summe += kamera.bild()
+    return summe.astype(np.float32) / anzahl
+
+
+def _aufnehmen_direkt(scanner, anzahl, doppelt=False):
+    """Belichtet selbst. Gibt (normal, None) oder (lang, normal) zurueck."""
+    with Kamera(scanner.geraet, BREITE, HOEHE) as kamera:
+        kamera.bild()
+        regler = Belichtung(scanner.sensor, scanner.zeit / ZEILEN_VERHAELTNIS)
+        for _ in range(10 * (regler.WARTEN + 1)):
+            if regler.bild(kamera.bild()):
+                break
+        else:
+            hinweis("Die Belichtung kam nicht zur Ruhe. Wurde das Dia bewegt?")
+        scanner.zeit = regler.zeit * ZEILEN_VERHAELTNIS
+        normal = _mitteln(kamera, anzahl)
+        if not doppelt:
+            return normal, None
+        regler.setze(regler.zeit * 4)
+        for _ in range(regler.WARTEN):
+            kamera.bild()
+        return _mitteln(kamera, anzahl), normal
+
+
+def aufnehmen(scanner, anzahl, regeln=True):
     """Nimmt `anzahl` Bilder auf und gibt den Mittelwert als YUYV-Feld zurueck."""
+    if scanner.sensor:
+        return _aufnehmen_direkt(scanner, anzahl)[0]
     if regeln:
-        einregeln(geraet)
-    v4l2(geraet, f"--set-fmt-video=width={BREITE},height={HOEHE},pixelformat=YUYV")
-    with tempfile.TemporaryDirectory(dir=ORDNER, prefix=".aufnahme-") as tmp:
-        ziel = os.path.join(tmp, "bild.raw")
-        # Nach dem Umschalten der Aufloesung die ersten Bilder verwerfen.
-        v4l2(geraet, "--stream-mmap", "--stream-skip=4", f"--stream-count={anzahl}",
-             f"--stream-to={ziel}")
-        roh = np.fromfile(ziel, np.uint8) if os.path.exists(ziel) else np.zeros(0, np.uint8)
-    groesse = BREITE * HOEHE * 2
-    bilder = roh.size // groesse
-    if bilder == 0:
-        raise ScanFehler("Der Scanner hat kein vollstaendiges Bild geliefert.")
-    summe = np.zeros(groesse, np.uint16)
-    for i in range(bilder):
-        summe += roh[i * groesse:(i + 1) * groesse]
-    return (summe.astype(np.float32) / bilder).reshape(HOEHE, BREITE, 2)
+        einregeln(scanner.geraet)
+    with Kamera(scanner.geraet, BREITE, HOEHE) as kamera:
+        for _ in range(4):          # nach dem Umschalten der Aufloesung
+            kamera.bild()
+        return _mitteln(kamera, anzahl)
 
 
-def aufnehmen_doppelt(geraet, anzahl, bedienung):
-    """Kurz und normal belichten, fuer Dias mit hellem Himmel.
+def aufnehmen_doppelt(scanner, anzahl, bedienung):
+    """Belichtet zweimal, fuer Dias mit hellem Himmel und tiefen Schatten.
 
-    Kuerzer als 156 laesst sich die Kamera nicht direkt einstellen. Ohne Dia regelt sie
-    aber von selbst auf etwa 10 herunter, und dieser Wert laesst sich festhalten.
+    Gibt (lang, kurz) zurueck. Ohne direkte Sensorsteuerung laesst sich die Kamera nicht
+    kuerzer als 156 einstellen. Ohne Dia regelt sie aber von selbst auf etwa 10 herunter,
+    und dieser Wert laesst sich festhalten.
     """
+    if scanner.sensor:
+        return _aufnehmen_direkt(scanner, anzahl, doppelt=True)
+    geraet = scanner.geraet
     bedienung.warten("  Halter ganz herausziehen, dann Enter oder Copy druecken. ")
     einregeln(geraet)
     v4l2(geraet, "--set-ctrl=auto_exposure=1")
     try:
         bedienung.warten("  Halter mit dem Dia wieder einlegen, dann Enter oder Copy druecken. ")
         print("  scanne kurz ...")
-        kurz = aufnehmen(geraet, max(anzahl, 8), regeln=False)
+        kurz = aufnehmen(scanner, max(anzahl, 8), regeln=False)
     finally:
         v4l2(geraet, "--set-ctrl=auto_exposure=3")
     print("  scanne normal, Dia nicht bewegen ...")
-    return aufnehmen(geraet, anzahl), kurz
+    return aufnehmen(scanner, anzahl), kurz
 
 
 def nach_rgb(yuyv):
-    """YUYV in RGB-Werte (Kamera-Gamma 1.5) wandeln, Schwarzwert abgezogen."""
+    """YUYV in RGB-Werte (linear zur Helligkeit) wandeln, Schwarzwert abgezogen."""
     y = 1.164 * (yuyv[..., 0] - 16)
 
     def farbe(ebene, faktor):
@@ -226,14 +453,20 @@ def nach_rgb(yuyv):
     return rgb - SCHWARZ
 
 
+def entmischen(rgb):
+    """Rechnet zurueck, dass die Kamera B = 1.25 B - 0.125 R - 0.125 G ausgibt."""
+    rgb[..., 2] = 0.8 * rgb[..., 2] + 0.1 * (rgb[..., 0] + rgb[..., 1])
+    return rgb
+
+
 def _polynom(h, w):
     yy, xx = np.meshgrid(np.linspace(-1, 1, h), np.linspace(-1, 1, w), indexing="ij")
     return np.stack([xx**i * yy**j for i in range(5) for j in range(5 - i)], -1)
 
 
-def kalibrieren(geraet, bedienung):
+def kalibrieren(scanner, bedienung):
     bedienung.warten("Diahalter GANZ herausziehen, dann Enter oder Copy druecken. ")
-    rgb = nach_rgb(aufnehmen(geraet, 6))
+    rgb = nach_rgb(aufnehmen(scanner, 6))
     klein = np.median(rgb[:1936, :2592].reshape(121, 16, 162, 16, 3), axis=(1, 3))
     mitte = klein[40:80, 55:107].reshape(-1, 3).mean(0)
     rand = np.percentile(klein[..., 1], 2)
@@ -241,6 +474,8 @@ def kalibrieren(geraet, bedienung):
         raise ScanFehler("Das Bild ist nicht gleichmaessig hell. Steckt der Halter noch drin?")
     if (klein.max(-1) > VOLL - 12).mean() > 0.01:
         raise ScanFehler("Die Aufnahme ist ueberbelichtet. Bitte noch einmal versuchen.")
+    klein = entmischen(klein)
+    mitte = klein[40:80, 55:107].reshape(-1, 3).mean(0)
     # Glatte Flaeche anpassen, damit Staub auf der Lampe nicht mitkalibriert wird.
     basis = _polynom(121, 162).reshape(-1, 15)
     koeff = []
@@ -252,20 +487,33 @@ def kalibrieren(geraet, bedienung):
             rest = werte - basis @ k
             gut = np.abs(rest) < 2.5 * rest[gut].std() + 1e-3
         koeff.append(k)
-    np.savez(KALIBRIERUNG, koeff=np.array(koeff), mitte=mitte)
+    np.savez(KALIBRIERUNG, koeff=np.array(koeff), mitte=mitte,
+             verstaerkung=scanner.verstaerkung)
     print("Lampenfarbe R:G:B = %.0f:%.0f:%.0f" % tuple(mitte))
     print("Kalibrierung gespeichert.")
 
 
-def lade_licht(breite=BREITE, hoehe=HOEHE):
-    """Lampenhelligkeit je Bildpunkt und Farbe, relativ zu Gruen in der Bildmitte."""
-    if not os.path.exists(KALIBRIERUNG):
-        return WEISS_STANDARD / WEISS_STANDARD[1]
-    daten = np.load(KALIBRIERUNG)
-    klein = np.tensordot(_polynom(122, 162), daten["koeff"], axes=([2], [1]))
+def lade_licht(verstaerkung, breite=BREITE, hoehe=HOEHE):
+    """Lampenhelligkeit je Bildpunkt und Farbe, relativ zu Gruen in der Bildmitte.
+
+    Eine mit anderer Verstaerkung gemessene Kalibrierung wird umgerechnet.
+    """
+    koeff, mitte, gemessen = None, WEISS_STANDARD, None
+    if os.path.exists(KALIBRIERUNG):
+        with np.load(KALIBRIERUNG) as daten:
+            koeff, mitte = daten["koeff"], daten["mitte"]
+            gemessen = daten["verstaerkung"] if "verstaerkung" in daten else None
+    if gemessen is None:            # Standardwerte und Dateien aelterer Versionen
+        gemessen, mitte = WERK, entmischen(mitte.copy())
+        koeff = None if koeff is None else entmischen(koeff.T.copy()).T
+    faktor = np.divide(verstaerkung, gemessen).astype(np.float32)
+    mitte = mitte * faktor
+    if koeff is None:
+        return mitte / mitte[1]
+    klein = np.tensordot(_polynom(122, 162), koeff, axes=([2], [1])) * faktor
     gross = [np.asarray(Image.fromarray(klein[..., c].astype(np.float32))
                         .resize((breite, hoehe), Image.BICUBIC)) for c in range(3)]
-    return np.maximum(np.stack(gross, -1) / daten["mitte"][1], 0.02)
+    return np.maximum(np.stack(gross, -1) / np.float32(mitte[1]), 0.02)
 
 
 def finde_ausschnitt(gruen):
@@ -293,16 +541,18 @@ def finde_ausschnitt(gruen):
 
 
 def verbinden(lang, kurz):
-    """Ersetzt in `lang` die Stellen mit uebersteuertem Blau durch die kurze Aufnahme."""
-    if (kurz[::4, ::4, 2] > VOLL - 30).mean() > 0.02:
+    """Ersetzt in `lang` die uebersteuerten Stellen durch die kurze Aufnahme."""
+    if (kurz[::4, ::4].max(-1) > VOLL - 20).mean() > 0.02:
         hinweis("Kurze Aufnahme ist selbst zu hell, sie wird nicht verwendet.")
         return False
-    anteil = np.clip((lang[..., 2] - (VOLL - 50)) / 30, 0, 1)
-    probe = lang[::4, ::4].copy()
+    hell = lang.max(-1)
+    anteil = np.clip((hell - (VOLL - 50)) / 30, 0, 1)
+    probe, hell = lang[::4, ::4].copy(), hell[::4, ::4]
+    # Mittlere Helligkeiten, in denen beide Aufnahmen gut belichtet sind
+    mittel = (hell < VOLL - 60) & (hell > 80)
     for c in range(3):
         l, k = probe[..., c], kurz[::4, ::4, c]
-        # Mittlere Helligkeiten, in denen beide Aufnahmen gut belichtet sind
-        gut = (probe[..., 2] < VOLL - 60) & (probe[..., 2] > 80) & (k > 5)
+        gut = mittel & (k > 5)
         if gut.sum() < 500:
             hinweis("Kurze Aufnahme passt nicht dazu, sie wird nicht verwendet.")
             return False
@@ -317,6 +567,7 @@ def farben(yuyv, licht, kurz=None):
     ueber = np.clip((rgb[..., 2] - (VOLL - 30)) / 15, 0, 1)    # Blau am Anschlag
     if kurz is not None and verbinden(rgb, nach_rgb(kurz)):
         ueber[:] = 0
+    entmischen(rgb)
     rgb /= licht
     # Wo Blau am Anschlag ist, stimmt auch Rot nicht mehr (rosa Lichter). Dort neutral ziehen.
     rgb[..., 0] += ueber * (np.minimum(rgb[..., 0], rgb[..., 1]) - rgb[..., 0])
@@ -343,7 +594,7 @@ def toene(rgb, opt, messfeld=None):
     faktor = 2.0 ** opt.heller / (weiss - schwarz)
     faktor = faktor * np.array([1 + 0.25 * opt.waerme, 1, 1 - 0.25 * opt.waerme])
     x = np.clip((rgb - schwarz) * faktor.astype(np.float32), 0, 1)
-    # Die Kamera liefert schon Gamma 1.5; mit 1.45 ergibt das zusammen etwa 2.2 (sRGB).
+    # Die Kamera ist linear. Weniger als die 2.2 von sRGB genuegt, weil Dias kontrastreich sind.
     x = x ** np.float32(1 / opt.gamma)
     if opt.saettigung != 1:
         grau = (x @ np.array([0.299, 0.587, 0.114], np.float32))[..., None]
@@ -411,29 +662,30 @@ def main():
 
     geraet = finde_scanner()
     print("Scanner:", geraet)
+    scanner = Scanner(geraet)
     try:
-        vorbereiten(geraet)
         bedienung = Bedienung(geraet)
         if opt.kalibrieren:
-            kalibrieren(geraet, bedienung)
+            kalibrieren(scanner, bedienung)
             return
         if not os.path.exists(KALIBRIERUNG):
             print("Noch nicht kalibriert, ich nehme Standardwerte. Besser: --kalibrieren")
-        licht = lade_licht()
+        licht = lade_licht(scanner.verstaerkung)
         while True:
             taste = bedienung.warten("Dia einlegen, dann Enter oder Copy druecken "
-                                     "(h = heller Himmel, q = Ende): ")
+                                     "(h = hoher Kontrast, q = Ende): ")
             if taste == "q":
                 break
             if taste == "h":
-                normal, kurz = aufnehmen_doppelt(geraet, opt.bilder, bedienung)
+                print("  belichte zweimal, Dia nicht bewegen ...")
+                normal, kurz = aufnehmen_doppelt(scanner, opt.bilder, bedienung)
             else:
                 print("  scanne ...")
-                normal, kurz = aufnehmen(geraet, opt.bilder), None
+                normal, kurz = aufnehmen(scanner, opt.bilder), None
             bild = entwickeln(normal, licht, opt, kurz)
             print("  gespeichert:", speichern(bild, neuer_pfad(opt.png)))
     finally:
-        zuruecksetzen(geraet)
+        scanner.schliessen()
 
 
 if __name__ == "__main__":

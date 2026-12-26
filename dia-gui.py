@@ -38,7 +38,7 @@ EINSTELLUNGEN = os.path.join(ORDNER, "dia-gui.json")
 BILD_STANDARD = dict(heller=0.0, gamma=1.45, saettigung=1.0, waerme=0.0)
 STANDARD = dict(BILD_STANDARD, drehen=0, spiegeln=False, ganz=False, bilder=4, automatik=False,
                 ordner=os.path.join(ORDNER, "scans"), name="dia", format="jpg", qualitaet=95)
-VORSCHAU = (1280, 1024)
+VORSCHAU = kern.VORSCHAU
 VORSCHAU_BYTES = VORSCHAU[0] * VORSCHAU[1] * 2
 
 
@@ -145,11 +145,10 @@ class Arbeiter(threading.Thread):
 
     def run(self):
         while not self.ende:
-            geraet = None
+            scanner = None
             try:
-                geraet = kern.finde_scanner()
-                kern.vorbereiten(geraet)
-                self.betrieb(geraet)
+                scanner = kern.Scanner(kern.finde_scanner())
+                self.betrieb(scanner)
             except Abbruch:
                 pass
             except kern.ScanFehler as e:
@@ -159,8 +158,8 @@ class Arbeiter(threading.Thread):
                 self.melde("getrennt", f"{type(e).__name__}: {e}")
                 self.pause(3)
             finally:
-                if geraet and self.ende:
-                    kern.zuruecksetzen(geraet)
+                if scanner:
+                    scanner.schliessen()
 
     def pause(self, sekunden):
         bis = time.monotonic() + sekunden
@@ -169,9 +168,10 @@ class Arbeiter(threading.Thread):
         while not self.befehle.empty():
             self.befehle.get()
 
-    def betrieb(self, geraet):
-        self.geraet = geraet
-        bedienung = kern.Bedienung(geraet)
+    def betrieb(self, scanner):
+        self.scanner = scanner
+        self.geraet = scanner.geraet
+        bedienung = kern.Bedienung(self.geraet)
         self.knopf = bedienung.knopf
         self.knopf_lesen = bedienung._gedrueckt
         self.bedienung = bedienung
@@ -187,7 +187,7 @@ class Arbeiter(threading.Thread):
                         self.scan(False, doppelt=True)
                     elif befehl == "kalibrieren":
                         self.melde("arbeit", "Kalibrieren …")
-                        kern.kalibrieren(self.geraet, self)
+                        kern.kalibrieren(self.scanner, self)
                         self.lade_licht()
                         self.melde("hinweis", "Kalibrierung gespeichert.")
                 except Abbruch:
@@ -207,9 +207,9 @@ class Arbeiter(threading.Thread):
                 bedienung.knopf = None
 
     def lade_licht(self):
-        self.licht = kern.lade_licht()
+        self.licht = kern.lade_licht(self.scanner.verstaerkung)
         klein = (VORSCHAU[0] // 2, VORSCHAU[1] // 2)
-        self.licht_klein = kern.lade_licht(*klein)
+        self.licht_klein = kern.lade_licht(self.scanner.verstaerkung, *klein)
         self.melde("kalibriert", os.path.exists(kern.KALIBRIERUNG))
 
     def warten(self, text):
@@ -225,10 +225,10 @@ class Arbeiter(threading.Thread):
         gesehen = getattr(self.erkennung, "klein", None)
         self.melde("arbeit", "Scanne … Dia bitte nicht bewegen")
         if doppelt:
-            normal, kurz = kern.aufnehmen_doppelt(self.geraet, opt.bilder, self)
+            normal, kurz = kern.aufnehmen_doppelt(self.scanner, opt.bilder, self)
             gesehen = getattr(self.erkennung, "klein", None)
         else:
-            normal, kurz = kern.aufnehmen(self.geraet, opt.bilder, regeln=not eingeregelt), None
+            normal, kurz = kern.aufnehmen(self.scanner, opt.bilder, regeln=not eingeregelt), None
         self.rohbild = (normal, kurz)
         opt = self.fenster.optionen()       # Regler können sich inzwischen geändert haben
         bild = kern.entwickeln(normal, self.licht, opt, kurz)
@@ -265,6 +265,7 @@ class Arbeiter(threading.Thread):
                                   stderr=subprocess.DEVNULL, bufsize=0)
         aus = kamera.stdout.fileno()
         puffer = bytearray()
+        regler = None
         beginn = letztes = time.monotonic()
         try:
             while True:
@@ -298,7 +299,13 @@ class Arbeiter(threading.Thread):
                         roh = np.frombuffer(bytes(puffer[:VORSCHAU_BYTES]), np.uint8)
                         del puffer[:VORSCHAU_BYTES]
                         letztes = jetzt
-                        self.zeige(roh.reshape(h, b, 2), jetzt)
+                        roh = roh.reshape(h, b, 2)
+                        if self.scanner.sensor:
+                            if regler is None:
+                                regler = kern.Belichtung(self.scanner.sensor, self.scanner.zeit)
+                            elif regler.bild(roh):
+                                self.scanner.zeit = regler.zeit
+                        self.zeige(roh, jetzt)
                         if (not gefuehrt and self.fenster.optionen().automatik
                                 and self.erkennung.neues_dia):
                             return "auto"
@@ -441,8 +448,8 @@ class Fenster(Gtk.ApplicationWindow):
         self.k_scan.get_style_context().add_class("suggested-action")
         self.k_scan.set_size_request(150, 42)
         reihe.pack_start(self.k_scan, False, False, 0)
-        self.k_hell = self.knopf("Helles Dia …", lambda *_: self.arbeiter.befehl("hell"),
-                                 "Zwei Belichtungen, für viel hellen Himmel oder Schnee")
+        self.k_hell = self.knopf("Hoher Kontrast …", lambda *_: self.arbeiter.befehl("hell"),
+                                 "Zwei Belichtungen, für hellen Himmel und tiefe Schatten")
         reihe.pack_start(self.k_hell, False, False, 0)
         self.k_abbrechen = self.knopf("Abbrechen", lambda *_: self.arbeiter.befehl("abbrechen"))
         reihe.pack_start(self.k_abbrechen, False, False, 0)
