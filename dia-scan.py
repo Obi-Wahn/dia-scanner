@@ -13,9 +13,12 @@ import datetime
 import glob
 import os
 import re
+import select
+import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 import numpy as np
 from PIL import Image
@@ -65,6 +68,72 @@ def finde_scanner():
     raise ScanFehler("Scanner nicht gefunden. Ist er eingesteckt?")
 
 
+class Bedienung:
+    """Wartet auf Enter oder den Copy-Knopf oben am Scanner.
+
+    Der Knopf meldet sich nur, solange die Kamera laeuft. Darum laeuft sie beim Warten mit.
+    """
+    EREIGNIS = struct.Struct("llHHi")   # Zeit (2x), Typ, Code, Wert
+
+    def __init__(self, geraet):
+        self.geraet = geraet
+        self.puffer = b""
+        self.knopf = None
+        for pfad in glob.glob("/sys/class/input/event*"):
+            try:
+                kennung = [open(f"{pfad}/device/id/{n}").read().strip() for n in ("vendor", "product")]
+                if kennung == ["0ac8", "3370"]:
+                    self.knopf = os.open("/dev/input/" + os.path.basename(pfad),
+                                         os.O_RDONLY | os.O_NONBLOCK)
+                    break
+            except PermissionError:
+                print("Der Copy-Knopf ist noch nicht freigegeben (siehe 70-dia-scanner.rules).")
+            except OSError:
+                pass
+
+    def _gedrueckt(self):
+        try:
+            daten = os.read(self.knopf, self.EREIGNIS.size * 64)
+        except BlockingIOError:
+            return False
+        except OSError:                 # Scanner abgezogen
+            os.close(self.knopf)
+            self.knopf = None
+            return False
+        return any(typ == 1 and wert == 1 for _, _, typ, _, wert in self.EREIGNIS.iter_unpack(daten))
+
+    def _zeile(self):
+        zeile, self.puffer = self.puffer.split(b"\n", 1)
+        return zeile.decode(errors="replace").strip().lower()
+
+    def warten(self, text):
+        """Gibt die eingetippte Zeile zurueck; Knopf oder nur Enter ergeben ''."""
+        print(text, end="", flush=True)
+        kamera = None
+        if self.knopf is not None:
+            kamera = subprocess.Popen(
+                ["v4l2-ctl", "-d", self.geraet, "--stream-mmap", "--stream-to=/dev/null"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            ab = time.monotonic() + 0.7     # Nachprellen vom letzten Druck ignorieren
+            while b"\n" not in self.puffer:
+                quellen = [0] + ([self.knopf] if self.knopf is not None else [])
+                bereit = select.select(quellen, [], [])[0]
+                if self.knopf in bereit and self._gedrueckt() and time.monotonic() > ab:
+                    print("[Copy-Knopf]")
+                    return ""
+                if 0 in bereit:
+                    daten = os.read(0, 4096)
+                    if not daten:
+                        raise EOFError
+                    self.puffer += daten
+            return self._zeile()
+        finally:
+            if kamera:
+                kamera.terminate()
+                kamera.wait()
+
+
 def einregeln(geraet):
     """Laesst die Kamera laufen, bis die langsame Belichtungsautomatik stabil ist.
 
@@ -82,9 +151,10 @@ def einregeln(geraet):
         vorher = wert
 
 
-def aufnehmen(geraet, anzahl):
+def aufnehmen(geraet, anzahl, regeln=True):
     """Nimmt `anzahl` Bilder auf und gibt den Mittelwert als YUYV-Feld zurueck."""
-    einregeln(geraet)
+    if regeln:
+        einregeln(geraet)
     v4l2(geraet, f"--set-fmt-video=width={BREITE},height={HOEHE},pixelformat=YUYV")
     with tempfile.TemporaryDirectory(dir=ORDNER, prefix=".aufnahme-") as tmp:
         ziel = os.path.join(tmp, "bild.raw")
@@ -100,6 +170,25 @@ def aufnehmen(geraet, anzahl):
     for i in range(bilder):
         summe += roh[i * groesse:(i + 1) * groesse]
     return (summe.astype(np.float32) / bilder).reshape(HOEHE, BREITE, 2)
+
+
+def aufnehmen_doppelt(geraet, anzahl, bedienung):
+    """Kurz und normal belichten, fuer Dias mit hellem Himmel.
+
+    Kuerzer als 156 laesst sich die Kamera nicht direkt einstellen. Ohne Dia regelt sie
+    aber von selbst auf etwa 10 herunter, und dieser Wert laesst sich festhalten.
+    """
+    bedienung.warten("  Halter ganz herausziehen, dann Enter oder Copy druecken. ")
+    einregeln(geraet)
+    v4l2(geraet, "--set-ctrl=auto_exposure=1")
+    try:
+        bedienung.warten("  Halter mit dem Dia wieder einlegen, dann Enter oder Copy druecken. ")
+        print("  scanne kurz ...")
+        kurz = aufnehmen(geraet, max(anzahl, 8), regeln=False)
+    finally:
+        v4l2(geraet, "--set-ctrl=auto_exposure=3")
+    print("  scanne normal, Dia nicht bewegen ...")
+    return aufnehmen(geraet, anzahl), kurz
 
 
 def nach_rgb(yuyv):
@@ -124,8 +213,8 @@ def _polynom(h, w):
     return np.stack([xx**i * yy**j for i in range(5) for j in range(5 - i)], -1)
 
 
-def kalibrieren(geraet):
-    input("Diahalter GANZ herausziehen, dann Enter druecken. ")
+def kalibrieren(geraet, bedienung):
+    bedienung.warten("Diahalter GANZ herausziehen, dann Enter oder Copy druecken. ")
     rgb = nach_rgb(aufnehmen(geraet, 6))
     klein = np.median(rgb[:1936, :2592].reshape(121, 16, 162, 16, 3), axis=(1, 3))
     mitte = klein[40:80, 55:107].reshape(-1, 3).mean(0)
@@ -181,10 +270,26 @@ def finde_ausschnitt(gruen):
     return zeilen[0] * k, zeilen[1] * k, spalten[0] * k, spalten[1] * k
 
 
-def entwickeln(yuyv, licht, opt):
+def verbinden(lang, kurz):
+    """Ersetzt in `lang` die Stellen mit uebersteuertem Blau durch die kurze Aufnahme."""
+    anteil = np.clip((lang[..., 2] - (VOLL - 50)) / 30, 0, 1)
+    for c in range(3):
+        l, k = lang[::4, ::4, c], kurz[::4, ::4, c]
+        # Mittlere Helligkeiten, in denen beide Aufnahmen gut belichtet sind
+        gut = (lang[::4, ::4, 2] < VOLL - 60) & (lang[::4, ::4, 2] > 80) & (k > 5)
+        if gut.sum() < 500:
+            print("  Hinweis: Kurze Aufnahme passt nicht dazu, sie wird nicht verwendet.")
+            return False
+        lang[..., c] += anteil * (kurz[..., c] * np.median(l[gut] / k[gut]) - lang[..., c])
+    return True
+
+
+def entwickeln(yuyv, licht, opt, kurz=None):
     rgb = nach_rgb(yuyv)
     ueber = np.clip((rgb[..., 2] - (VOLL - 30)) / 15, 0, 1)    # Blau am Anschlag
     gruen = rgb[..., 1].copy()
+    if kurz is not None and verbinden(rgb, nach_rgb(kurz)):
+        ueber[:] = 0
     if (ueber > 0.5).mean() > 0.05:
         print("  Hinweis: Blau ist stellenweise uebersteuert, helle Flaechen koennen Farbstiche haben.")
     rgb /= licht
@@ -225,12 +330,14 @@ def entwickeln(yuyv, licht, opt):
 def speichern(bild, opt):
     ziel = os.path.join(ORDNER, "scans")
     os.makedirs(ziel, exist_ok=True)
-    name = os.path.join(ziel, datetime.datetime.now().strftime("dia-%Y%m%d-%H%M%S"))
+    endung = ".png" if opt.png else ".jpg"
+    basis = os.path.join(ziel, datetime.datetime.now().strftime("dia-%Y%m%d-%H%M%S"))
+    name, nummer = basis + endung, 2
+    while os.path.exists(name):         # nie einen vorhandenen Scan ueberschreiben
+        name, nummer = f"{basis}-{nummer}{endung}", nummer + 1
     if opt.png:
-        name += ".png"
         bild.save(name)
     else:
-        name += ".jpg"
         bild.save(name, quality=95, subsampling=0)
     return name
 
@@ -257,15 +364,24 @@ def main():
     try:
         for name, wert in EINSTELLUNGEN:
             v4l2(geraet, f"--set-ctrl={name}={wert}")
+        bedienung = Bedienung(geraet)
         if opt.kalibrieren:
-            kalibrieren(geraet)
+            kalibrieren(geraet, bedienung)
             return
         if not os.path.exists(KALIBRIERUNG):
             print("Noch nicht kalibriert, ich nehme Standardwerte. Besser: --kalibrieren")
         licht = lade_licht()
-        while input("Dia einlegen und Enter druecken (q = Ende): ").strip().lower() != "q":
-            print("  scanne ...")
-            print("  gespeichert:", speichern(entwickeln(aufnehmen(geraet, opt.bilder), licht, opt), opt))
+        while True:
+            taste = bedienung.warten("Dia einlegen, dann Enter oder Copy druecken "
+                                     "(h = heller Himmel, q = Ende): ")
+            if taste == "q":
+                break
+            if taste == "h":
+                normal, kurz = aufnehmen_doppelt(geraet, opt.bilder, bedienung)
+            else:
+                print("  scanne ...")
+                normal, kurz = aufnehmen(geraet, opt.bilder), None
+            print("  gespeichert:", speichern(entwickeln(normal, licht, opt, kurz), opt))
     finally:
         for name, wert in STANDARD:
             try:
