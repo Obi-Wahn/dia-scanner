@@ -1,0 +1,5 @@
+# Erlaubt dem angemeldeten Benutzer, den Copy-Knopf des Scanners (USB 0ac8:3370) zu lesen.
+# Installation: sudo cp 70-dia-scanner.rules /etc/udev/rules.d/
+#               sudo udevadm control --reload
+# Danach den Scanner ab- und wieder anstecken.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{idVendor}=="0ac8", ATTRS{idProduct}=="3370", TAG+="uaccess"

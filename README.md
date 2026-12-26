@@ -2,30 +2,61 @@
 
 Dias mit dem **Rollei DF-S 50 SE** unter Linux scannen.
 
-Der Scanner (USB-ID `0ac8:3370`) meldet sich wie eine Webcam und läuft mit dem Treiber `uvcvideo`, der im Linux-Kernel enthalten ist. In normalen Webcam-Programmen sind die Bilder aber stark blaustichig. `dia-scan.py` stellt die Kamera passend ein, gleicht die Lampenfarbe aus und speichert fertige Bilder.
+Der Scanner (USB-ID `0ac8:3370`) meldet sich wie eine Webcam und läuft mit dem Treiber `uvcvideo`, der im Linux-Kernel enthalten ist. In normalen Webcam-Programmen sind die Bilder aber stark blaustichig. `dia-scan.py` stellt die Kamera passend ein, gleicht die Lampenfarbe aus und speichert fertige Bilder. Mit `dia-gui.py` gibt es dazu eine grafische Oberfläche.
 
 ## Installation
 
 Fedora:
 
 ```bash
-sudo dnf install v4l-utils python3-numpy python3-pillow
+sudo dnf install v4l-utils python3-numpy python3-pillow python3-gobject gtk3
 ```
 
 Linux Mint, Ubuntu, Debian:
 
 ```bash
-sudo apt install v4l-utils python3-numpy python3-pil
+sudo apt install v4l-utils python3-numpy python3-pil python3-gi gir1.2-gtk-3.0
 ```
 
-Danach das Repository klonen:
+Die letzten beiden Pakete braucht nur die grafische Oberfläche. Danach das Repository klonen:
 
 ```bash
 git clone https://github.com/Obi-Wahn/dia-scanner.git
 cd dia-scanner
 ```
 
-## Benutzung
+### Copy-Knopf freigeben (optional)
+
+Damit der Copy-Knopf am Scanner ohne `sudo` funktioniert, einmalig die mitgelieferte udev-Regel installieren:
+
+```bash
+sudo cp 70-dia-scanner.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+```
+
+Danach den Scanner ab- und wieder anstecken. Ohne die Regel geht alles weiterhin mit der Enter-Taste.
+
+## Grafische Oberfläche
+
+```bash
+python3 dia-gui.py
+```
+
+Beim ersten Mal auf „Kalibrieren“ klicken und den Anweisungen folgen. Danach ein Dia einschieben und auf „Scannen“ klicken oder die Leertaste oder den Copy-Knopf drücken. Außerdem gibt es:
+
+- Live-Bild mit Reglern für Helligkeit, Mitteltöne, Farbe und Wärme
+- „Helles Dia …“: zwei Belichtungen für viel hellen Himmel oder Schnee
+- Serien-Scan: scannt von selbst, sobald ein neues Dia ruhig im Fenster liegt
+- Speichern als JPEG, PNG oder TIFF, mit eigenem Ordner und fortlaufender Nummer
+- den letzten Scan mit geänderten Reglern neu speichern, ohne noch einmal zu scannen
+
+Einen Eintrag im Anwendungsmenü legt dieser Befehl an:
+
+```bash
+python3 dia-gui.py --starter
+```
+
+## Benutzung im Terminal
 
 Einmalig kalibrieren. Der Diahalter muss dabei **ganz herausgezogen** sein:
 
@@ -39,7 +70,11 @@ Dias scannen:
 python3 dia-scan.py
 ```
 
-Dia einlegen, Enter drücken, auf „gespeichert“ warten, nächstes Dia einlegen. Mit `q` wird das Programm beendet. Die Bilder liegen im Unterordner `scans/`, der schwarze Rand wird automatisch abgeschnitten.
+Dia einlegen, Enter oder den Copy-Knopf am Scanner drücken, auf „gespeichert“ warten, nächstes Dia einlegen. Mit `q` und Enter wird das Programm beendet. Die Bilder liegen im Unterordner `scans/`, der schwarze Rand wird automatisch abgeschnitten.
+
+### Dias mit hellem Himmel
+
+Statt nur Enter `h` und Enter eingeben. Das Programm belichtet dann zweimal, kurz und normal, und ersetzt überbelichtete Stellen durch die kurze Aufnahme. Dafür muss der Diahalter zwischendurch einmal ganz heraus und wieder hinein, das Programm sagt jeweils Bescheid.
 
 ### Optionen
 
@@ -48,6 +83,8 @@ Dia einlegen, Enter drücken, auf „gespeichert“ warten, nächstes Dia einleg
 | `--kalibrieren` | Lampe ohne Diahalter einmessen |
 | `--heller EV` | Bild aufhellen, z. B. `0.5` (negativ: abdunkeln) |
 | `--gamma WERT` | Mitteltöne, größer bedeutet heller, Standard `1.45` |
+| `--saettigung WERT` | Farbsättigung, Standard `1`, `0` ergibt Schwarzweiß |
+| `--waerme WERT` | Farbstimmung von `-1` (kühler) bis `1` (wärmer) |
 | `--drehen 90\|180\|270` | im Uhrzeigersinn drehen |
 | `--spiegeln` | falls das Dia seitenverkehrt liegt |
 | `--ganz` | Diarahmen nicht abschneiden |
@@ -57,7 +94,8 @@ Dia einlegen, Enter drücken, auf „gespeichert“ warten, nächstes Dia einleg
 
 ## Bekannte Einschränkungen
 
-- Sehr helle Stellen, zum Beispiel Himmel, können blass wirken, weil der Scanner Blau übersteuert.
+- Sehr helle Stellen, zum Beispiel Himmel, können blass wirken, weil der Scanner Blau übersteuert. Dagegen hilft die Doppelbelichtung mit `h`.
+- Die grafische Oberfläche mit Serien-Scan ist bisher nur mit einem nachgebildeten Scanner getestet, die Doppelbelichtung nur mit einzelnen Aufnahmen.
 - Flecken, die auf jedem Bild an derselben Stelle sitzen, sind Staub im Scanner.
 
 ## Messhilfen
@@ -67,10 +105,11 @@ Diese Skripte werden zum Scannen nicht gebraucht. Sie dienen dazu, Farbkorrektur
 - `dia-messen.sh` nimmt Messbilder mit verschiedenen Einstellungen auf, einmal ohne Diahalter und einmal mit Dia.
 - `dia-regler.sh` probiert die Kameraregler an einem eingelegten Dia durch.
 - `dia-belichtung.sh` sucht einen Weg, den Scanner kürzer belichten zu lassen als die Automatik.
+- `dia-knopf.py` prüft, ob der Copy-Knopf unter Linux ankommt (mit `sudo` starten).
 
 ## Datenschutz
 
-Die Skripte arbeiten nur lokal und legen alle Dateien in ihrem eigenen Ordner ab. Scans, Messdaten und Kalibrierung sind in `.gitignore` ausgeschlossen und landen nicht versehentlich im Repository.
+Die Skripte arbeiten nur lokal und legen ihre Dateien im eigenen Ordner ab, außer du wählst in der Oberfläche einen anderen oder legst den Menüeintrag an. Scans, Messdaten, Kalibrierung und gemerkte Einstellungen sind in `.gitignore` ausgeschlossen und landen nicht versehentlich im Repository.
 
 ## Lizenz
 
