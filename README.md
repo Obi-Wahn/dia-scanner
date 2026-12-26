@@ -45,7 +45,6 @@ python3 dia-gui.py
 Beim ersten Mal auf „Kalibrieren“ klicken und den Anweisungen folgen. Danach ein Dia einschieben und auf „Scannen“ klicken oder die Leertaste oder den Copy-Knopf drücken. Außerdem gibt es:
 
 - Live-Bild mit Reglern für Helligkeit, Mitteltöne, Farbe und Wärme
-- „Hoher Kontrast …“: zwei Belichtungen für hellen Himmel und tiefe Schatten
 - Serien-Scan: scannt von selbst, sobald ein neues Dia ruhig im Fenster liegt
 - Speichern als JPEG, PNG oder TIFF, mit eigenem Ordner und fortlaufender Nummer
 - den letzten Scan mit geänderten Reglern neu speichern, ohne noch einmal zu scannen
@@ -72,10 +71,6 @@ python3 dia-scan.py
 
 Dia einlegen, Enter oder den Copy-Knopf am Scanner drücken, auf „gespeichert“ warten, nächstes Dia einlegen. Mit `q` und Enter wird das Programm beendet. Die Bilder liegen im Unterordner `scans/`, der schwarze Rand wird automatisch abgeschnitten.
 
-### Dias mit hohem Kontrast
-
-Statt nur Enter `h` und Enter eingeben. Das Programm belichtet dann zweimal hintereinander: einmal passend für die hellen Stellen und einmal viermal so lang, damit die Schatten weniger rauschen. Das Dia bleibt dabei einfach liegen.
-
 ### Optionen
 
 | Option | Wirkung |
@@ -89,16 +84,18 @@ Statt nur Enter `h` und Enter eingeben. Das Programm belichtet dann zweimal hint
 | `--spiegeln` | falls das Dia seitenverkehrt liegt |
 | `--ganz` | Diarahmen nicht abschneiden |
 | `--png` | verlustfrei als PNG statt als JPEG speichern |
-| `--bilder N` | Aufnahmen je Dia mitteln (1 bis 16, Standard 4), mehr bedeutet weniger Rauschen |
+| `--bilder N` | Aufnahmen je Belichtung mitteln (1 bis 16, Standard 4), mehr bedeutet weniger Rauschen |
 | `--hilfe` | alle Optionen anzeigen |
 
 ## Belichtung und Farben
 
-Ab Werk verstärkt der Scanner Blau am stärksten, obwohl seine Lampe schon bläulich leuchtet. Das Programm verstärkt stattdessen Rot und Grün und regelt die Belichtungszeit selbst, damit helle Stellen nicht übersteuern. Beim Beenden stellt es die Werkswerte wieder her. Verändert werden nur flüchtige Werte, der dauerhafte Speicher des Scanners bleibt unberührt. Nach dem Ab- und Anstecken gelten auf jeden Fall wieder die Werkswerte.
+Ab Werk verstärkt der Scanner Blau am stärksten, obwohl seine Lampe schon bläulich leuchtet. Das Programm verstärkt stattdessen Rot und Grün und regelt die Belichtungszeit selbst, damit helle Stellen nicht übersteuern. Jedes Dia wird zweimal hintereinander belichtet: einmal passend für die hellen Stellen und einmal viermal so lang. Das ist nötig, weil der Scanner Farben in dunklen Stellen ungenau wiedergibt, und es verringert dort das Rauschen. Das Dia darf dabei nicht bewegt werden.
 
-Lässt sich der Bildsensor nicht direkt einstellen, meldet das Programm das und überlässt die Belichtung der Kamera. Für die Aufnahme mit hohem Kontrast muss der Diahalter dann zwischendurch einmal heraus und wieder hinein.
+Beim Beenden stellt das Programm die Werkswerte wieder her. Verändert werden nur flüchtige Werte, der dauerhafte Speicher des Scanners bleibt unberührt. Nach dem Ab- und Anstecken gelten auf jeden Fall wieder die Werkswerte.
 
-Beim Kalibrieren misst das Programm auch, wie gleichmäßig Rot, Grün und Blau auf die Belichtungszeit reagieren, und gleicht Unterschiede aus. Eine Kalibrierung aus einer älteren Version läuft weiter, enthält diese Messung aber nicht. Darum am besten einmal neu kalibrieren.
+Lässt sich der Bildsensor nicht direkt einstellen, meldet das Programm das und überlässt die Belichtung der Kamera. Es belichtet dann nur einmal. Für Dias mit viel hellem Himmel gibt es in diesem Fall den Knopf „Helles Dia …“ (im Terminal `h`): Er belichtet zweimal, der Diahalter muss dafür zwischendurch einmal heraus und wieder hinein.
+
+Beim Kalibrieren misst das Programm auch, wie Rot, Grün und Blau auf die Belichtungszeit reagieren, und gleicht kleine Abweichungen aus. Eine Kalibrierung aus einer älteren Version läuft weiter, enthält diese Messung aber nicht. Darum am besten einmal neu kalibrieren.
 
 ## Bekannte Einschränkungen
 
