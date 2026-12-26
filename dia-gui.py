@@ -90,6 +90,7 @@ class Abbruch(Exception):
 class DiaErkennung:
     """Erkennt im Live-Bild, ob ein neues Dia ruhig und richtig im Fenster liegt."""
     RUHE = 2.5              # Sekunden; so lange braucht auch die Belichtungsautomatik
+    MOTIV = 0.06            # Mindestkontrast; leere Halterung bis 0.02, gemessene Dias ab 0.25
     NEU = 0.10              # Mindestunterschied zum zuletzt gescannten Dia
 
     def __init__(self):
@@ -99,6 +100,19 @@ class DiaErkennung:
 
     def neu_beginnen(self):
         self.verlauf.clear()
+
+    @staticmethod
+    def kontrast(g, ausschnitt):
+        """Helligkeitsunterschiede im Ausschnitt, ohne den gleichmäßigen Abfall der Lampe."""
+        oben, unten, links, rechts = ausschnitt
+        h, b = (unten - oben) // 8, (rechts - links) // 12      # Abstand zum Rahmen
+        g = g[oben + h:unten - h, links + b:rechts - b]
+        g = g[:g.shape[0] // 12 * 12, :g.shape[1] // 16 * 16]
+        werte = g.reshape(12, g.shape[0] // 12, 16, g.shape[1] // 16).mean((1, 3)).ravel()
+        y, x = (n.ravel() for n in np.mgrid[-1:1:12j, -1:1:16j])
+        lampe = np.stack([np.ones_like(x), x, y, x * y, x * x, y * y], -1)
+        rest = werte - lampe @ np.linalg.lstsq(lampe, werte, rcond=None)[0]
+        return rest.std() / max(werte.mean(), 1e-3)
 
     def bild(self, rgb, ausschnitt, hell, jetzt):
         g = np.maximum(rgb[..., 1], 0)
@@ -111,7 +125,7 @@ class DiaErkennung:
         # denn der Rahmen kann oben spiegeln, dann reicht der Ausschnitt trotz Dia bis zum Rand.
         dunkel, licht = np.percentile(g[::4, ::4], (2, 98))
         rand = dunkel < 0.25 * licht
-        motiv = rand and klein[3:-3, 3:-3].std() > 0.05
+        motiv = rand and ausschnitt is not None and self.kontrast(g, ausschnitt) > self.MOTIV
         # Ein Hochkant-Dia lässt links und rechts viel Rahmen frei, ein halb eingeschobenes nicht
         self.hochkant = bool(motiv and 0.5 < rechts - links < 0.8 and links > 0.08 and rechts < 0.92)
         self.da = bool(motiv and rechts - links > 0.7 and not self.hochkant)
@@ -616,7 +630,7 @@ class Fenster(Gtk.ApplicationWindow):
         seite = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         seite.set_size_request(310, -1)
         quer.pack_start(seite, False, False, 0)
-        rechts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=10)
+        rechts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=8)
         seite.add(rechts)
         self.baue_bildregler(self.gruppe(rechts, "Bild"))
         self.baue_ausrichtung(self.gruppe(rechts, "Ausrichtung"))
@@ -631,7 +645,7 @@ class Fenster(Gtk.ApplicationWindow):
 
     @staticmethod
     def gruppe(eltern, titel):
-        rahmen = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        rahmen = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         ueberschrift = Gtk.Label(xalign=0)
         ueberschrift.set_markup(f"<b>{titel}</b>")
         rahmen.pack_start(ueberschrift, False, False, 0)
@@ -710,10 +724,14 @@ class Fenster(Gtk.ApplicationWindow):
     def baue_letzter(self, g):
         self.k_neu = self.knopf("Mit aktuellen Reglern neu speichern", self.neu_speichern,
                                 "Ersetzt die Datei des letzten Scans, ohne neu zu scannen")
-        self.k_oeffnen = self.knopf("Im Bildbetrachter öffnen", lambda *_: self.oeffnen(self.gezeigt))
-        self.k_loeschen = self.knopf("In den Papierkorb", self.loeschen)
-        for k in (self.k_neu, self.k_oeffnen, self.k_loeschen):
-            g.pack_start(k, False, False, 0)
+        self.k_oeffnen = self.knopf("Öffnen", lambda *_: self.oeffnen(self.gezeigt),
+                                    "Im Bildbetrachter öffnen")
+        self.k_loeschen = self.knopf("Papierkorb", self.loeschen, "In den Papierkorb verschieben")
+        g.pack_start(self.k_neu, False, False, 0)
+        reihe = Gtk.Box(spacing=6, homogeneous=True)
+        for k in (self.k_oeffnen, self.k_loeschen):
+            reihe.pack_start(k, True, True, 0)
+        g.pack_start(reihe, False, False, 0)
 
     # ---- Anzeige
     def zeige_naechsten(self):
