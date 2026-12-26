@@ -17,6 +17,10 @@ belichtung.*/
 *.[tT][iI][fF]
 *.[tT][iI][fF][fF]
 dia-info.txt
+# Einzige Ausnahme: diese Programmbilder für die README, mit gezeichneten statt echten Dias
+!/bilder/anzeige.png
+!/bilder/fertiger-scan.png
+!/bilder/serien-scan.png
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
