@@ -63,7 +63,7 @@ Im Programmordner einmal diesen Befehl aufrufen:
 python3 dia-gui.py --starter
 ```
 
-Danach steht „Dia-Scanner“ im Anwendungsmenü und lässt sich ohne Terminal starten.
+Danach steht „Dia-Scanner“ mit eigenem Symbol im Anwendungsmenü und lässt sich ohne Terminal starten.
 
 **Fedora mit GNOME:** Übersicht öffnen, nach „Dia-Scanner“ suchen und per Rechtsklick „An Dash anheften“ wählen. Symbole auf dem Schreibtisch zeigt GNOME normalerweise nicht an.
 
@@ -74,7 +74,7 @@ cp ~/.local/share/applications/dia-scanner.desktop "$(xdg-user-dir DESKTOP)/"
 chmod +x "$(xdg-user-dir DESKTOP)/dia-scanner.desktop"
 ```
 
-Nach einem `git pull` startet die Verknüpfung automatisch die neue Version. Nur wenn der Programmordner verschoben oder umbenannt wird, müssen die Befehle noch einmal ausgeführt werden.
+Nach einem `git pull` startet die Verknüpfung automatisch die neue Version. Wurde sie vor der Einführung des eigenen Symbols angelegt oder der Programmordner verschoben oder umbenannt, `python3 dia-gui.py --starter` noch einmal aufrufen. Das aktualisiert auch ein vorhandenes Symbol auf dem Schreibtisch.
 
 ## Benutzung im Terminal
 
