@@ -106,8 +106,11 @@ class DiaErkennung:
         klein = g[:h, :b].reshape(16, h // 16, 20, b // 20).mean((1, 3))
         klein = klein / max(klein.mean(), 1e-3)
         self.klein = klein
-        breit = ausschnitt is not None and (ausschnitt[3] - ausschnitt[2]) > 0.8 * g.shape[1]
-        rand = ausschnitt is not None and ausschnitt[0] > 0       # ohne Halter kein Rahmen
+        breit = ausschnitt is not None and (ausschnitt[3] - ausschnitt[2]) > 0.7 * g.shape[1]
+        # Ohne Halter gibt es keinen dunklen Rahmen. Die Lage des Ausschnitts verrät das nicht,
+        # denn der Rahmen kann oben spiegeln, dann reicht der Ausschnitt trotz Dia bis zum Rand.
+        dunkel, licht = np.percentile(g[::4, ::4], (2, 98))
+        rand = dunkel < 0.25 * licht
         self.da = breit and rand and klein[3:-3, 3:-3].std() > 0.05
         self.weg = 0 if self.da else self.weg + 1
         if self.weg >= 4:
@@ -735,7 +738,8 @@ class Fenster(Gtk.ApplicationWindow):
         elif not serie:
             self.signal.setze("ruhe", "Bereit", "Dia einschieben, dann „Scannen“ oder den Copy-Knopf drücken.")
         elif self.lage == "leer":
-            self.signal.setze("einlegen", "➜  Nächstes Dia einlegen", anzahl + "Die Aufnahme startet von selbst.")
+            self.signal.setze("einlegen", "➜  Nächstes Dia einlegen", anzahl +
+                              "Startet die Aufnahme nicht von selbst, „Scannen“ drücken.")
         else:
             self.signal.setze("warten", "Dia erkannt, ruhig liegen lassen", "Die Aufnahme startet gleich.")
 
