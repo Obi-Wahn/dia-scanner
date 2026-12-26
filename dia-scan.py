@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Dias mit dem Rollei DF-S 50 SE (USB 0ac8:3370) unter Linux scannen.
+
+  python3 dia-scan.py --kalibrieren   einmalig, mit ganz herausgezogenem Diahalter
+  python3 dia-scan.py                 Dias nacheinander scannen
+  python3 dia-scan.py --hilfe         alle Optionen
+
+Alle Dateien landen im Ordner dieses Skripts (Bilder in scans/).
+Braucht: v4l-utils, python3-numpy, python3-pillow (Mint: python3-pil).
+"""
+import argparse
+import datetime
+import glob
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+from PIL import Image
+
+ORDNER = os.path.dirname(os.path.abspath(__file__))
+KALIBRIERUNG = os.path.join(ORDNER, "kalibrierung.npz")
+BREITE, HOEHE = 2592, 1944
+
+# Aus Messbildern dieses Scanners bestimmt. Die Kamera skaliert die Farbanteile mit
+# Saettigung/3 (Cb) bzw. Saettigung/2.76 (Cr); hier wird das zurueckgerechnet.
+# Bei Saettigung 4 laeuft der Blauanteil nicht ueber, bei 5 (Standard) schon.
+SAETTIGUNG = 4
+FAKTOR_CB, FAKTOR_CR = 3.0 / SAETTIGUNG, 2.76 / SAETTIGUNG
+SCHWARZ = np.array([5, 9, 9], np.float32)
+WEISS_STANDARD = np.array([33, 57, 149], np.float32)   # Lampe ohne Dia, R:G:B
+VOLL = 246.0                                           # hoechster Wert der Kamera
+
+EINSTELLUNGEN = [("white_balance_automatic", 0), ("white_balance_temperature", 6500),
+                 ("saturation", SAETTIGUNG), ("auto_exposure", 3)]
+STANDARD = [("white_balance_automatic", 1), ("saturation", 5), ("auto_exposure", 3)]
+
+
+class ScanFehler(Exception):
+    pass
+
+
+def v4l2(geraet, *args):
+    try:
+        p = subprocess.run(["v4l2-ctl", "-d", geraet, *args], capture_output=True,
+                           text=True, errors="replace", timeout=90)
+    except FileNotFoundError:
+        raise ScanFehler("v4l2-ctl fehlt. Bitte das Paket v4l-utils installieren.")
+    except subprocess.TimeoutExpired:
+        raise ScanFehler("Der Scanner antwortet nicht. Bitte ab- und wieder anstecken.")
+    if p.returncode:
+        raise ScanFehler("v4l2-ctl meldet: " + (p.stderr.strip() or p.stdout.strip()))
+    return p.stdout
+
+
+def finde_scanner():
+    pfade = sorted(glob.glob("/dev/video*"), key=lambda s: int(re.sub(r"\D", "", s) or 0))
+    for pfad in pfade:
+        info = subprocess.run(["udevadm", "info", "-q", "property", pfad],
+                              capture_output=True, text=True).stdout
+        if "ID_VENDOR_ID=0ac8" in info.splitlines():
+            return pfad
+    raise ScanFehler("Scanner nicht gefunden. Ist er eingesteckt?")
+
+
+def einregeln(geraet):
+    """Laesst die Kamera laufen, bis die langsame Belichtungsautomatik stabil ist.
+
+    Zu frueh aufgenommen ist Blau uebersteuert, und helle Stellen werden rosa.
+    """
+    v4l2(geraet, "--set-fmt-video=width=1280,height=1024,pixelformat=YUYV")
+    vorher, stabil = None, 0
+    for _ in range(12):
+        v4l2(geraet, "--stream-mmap", "--stream-count=15", "--stream-to=/dev/null")
+        zahl = re.search(r"-?\d+\s*$", v4l2(geraet, "--get-ctrl=exposure_time_absolute"))
+        wert = int(zahl.group()) if zahl else None
+        stabil = stabil + 1 if wert == vorher else 0
+        if stabil == 2:
+            return
+        vorher = wert
+
+
+def aufnehmen(geraet, anzahl):
+    """Nimmt `anzahl` Bilder auf und gibt den Mittelwert als YUYV-Feld zurueck."""
+    einregeln(geraet)
+    v4l2(geraet, f"--set-fmt-video=width={BREITE},height={HOEHE},pixelformat=YUYV")
+    with tempfile.TemporaryDirectory(dir=ORDNER, prefix=".aufnahme-") as tmp:
+        ziel = os.path.join(tmp, "bild.raw")
+        # Nach dem Umschalten der Aufloesung die ersten Bilder verwerfen.
+        v4l2(geraet, "--stream-mmap", "--stream-skip=4", f"--stream-count={anzahl}",
+             f"--stream-to={ziel}")
+        roh = np.fromfile(ziel, np.uint8) if os.path.exists(ziel) else np.zeros(0, np.uint8)
+    groesse = BREITE * HOEHE * 2
+    bilder = roh.size // groesse
+    if bilder == 0:
+        raise ScanFehler("Der Scanner hat kein vollstaendiges Bild geliefert.")
+    summe = np.zeros(groesse, np.uint16)
+    for i in range(bilder):
+        summe += roh[i * groesse:(i + 1) * groesse]
+    return (summe.astype(np.float32) / bilder).reshape(HOEHE, BREITE, 2)
+
+
+def nach_rgb(yuyv):
+    """YUYV in RGB-Werte (Kamera-Gamma 1.5) wandeln, Schwarzwert abgezogen."""
+    y = 1.164 * (yuyv[..., 0] - 16)
+
+    def farbe(ebene, faktor):
+        e = (ebene - 128) * faktor
+        voll = np.empty(y.shape, np.float32)
+        voll[:, 0::2] = e
+        voll[:, 1:-1:2] = (e[:, :-1] + e[:, 1:]) / 2
+        voll[:, -1] = e[:, -1]
+        return voll
+
+    cb, cr = farbe(yuyv[:, 0::2, 1], FAKTOR_CB), farbe(yuyv[:, 1::2, 1], FAKTOR_CR)
+    rgb = np.stack([y + 1.596 * cr, y - 0.392 * cb - 0.813 * cr, y + 2.017 * cb], -1)
+    return rgb - SCHWARZ
+
+
+def _polynom(h, w):
+    yy, xx = np.meshgrid(np.linspace(-1, 1, h), np.linspace(-1, 1, w), indexing="ij")
+    return np.stack([xx**i * yy**j for i in range(5) for j in range(5 - i)], -1)
+
+
+def kalibrieren(geraet):
+    input("Diahalter GANZ herausziehen, dann Enter druecken. ")
+    rgb = nach_rgb(aufnehmen(geraet, 6))
+    klein = np.median(rgb[:1936, :2592].reshape(121, 16, 162, 16, 3), axis=(1, 3))
+    mitte = klein[40:80, 55:107].reshape(-1, 3).mean(0)
+    rand = np.percentile(klein[..., 1], 2)
+    if mitte[1] < 15 or rand < 0.35 * mitte[1]:
+        raise ScanFehler("Das Bild ist nicht gleichmaessig hell. Steckt der Halter noch drin?")
+    if (klein.max(-1) > VOLL - 12).mean() > 0.01:
+        raise ScanFehler("Die Aufnahme ist ueberbelichtet. Bitte noch einmal versuchen.")
+    # Glatte Flaeche anpassen, damit Staub auf der Lampe nicht mitkalibriert wird.
+    basis = _polynom(121, 162).reshape(-1, 15)
+    koeff = []
+    for c in range(3):
+        werte = klein[..., c].ravel()
+        gut = np.ones(werte.size, bool)
+        for _ in range(3):
+            k = np.linalg.lstsq(basis[gut], werte[gut], rcond=None)[0]
+            rest = werte - basis @ k
+            gut = np.abs(rest) < 2.5 * rest[gut].std() + 1e-3
+        koeff.append(k)
+    np.savez(KALIBRIERUNG, koeff=np.array(koeff), mitte=mitte)
+    print("Lampenfarbe R:G:B = %.0f:%.0f:%.0f" % tuple(mitte))
+    print("Kalibrierung gespeichert.")
+
+
+def lade_licht():
+    """Lampenhelligkeit je Bildpunkt und Farbe, relativ zu Gruen in der Bildmitte."""
+    if not os.path.exists(KALIBRIERUNG):
+        return WEISS_STANDARD / WEISS_STANDARD[1]
+    daten = np.load(KALIBRIERUNG)
+    klein = np.tensordot(_polynom(122, 162), daten["koeff"], axes=([2], [1]))
+    gross = [np.asarray(Image.fromarray(klein[..., c].astype(np.float32))
+                        .resize((BREITE, HOEHE), Image.BICUBIC)) for c in range(3)]
+    return np.maximum(np.stack(gross, -1) / daten["mitte"][1], 0.02)
+
+
+def finde_ausschnitt(gruen):
+    """Sucht das helle Diafenster. Gibt (oben, unten, links, rechts) oder None zurueck."""
+    k = 8
+    g = gruen[:HOEHE // k * k, :BREITE // k * k].reshape(HOEHE // k, k, BREITE // k, k).mean((1, 3))
+    hell = g > max(4.0, 0.06 * np.percentile(g, 98))
+
+    def bereich(anteil):
+        # Aeusserste helle Stellen; dunkle Motive in der Mitte teilen das Bild so nicht
+        an = np.flatnonzero(anteil > 0.12)
+        return (an[0], an[-1] + 1) if an.size else None
+
+    spalten = bereich(hell.mean(0))
+    if spalten is None:
+        return None
+    zeilen = bereich(hell[:, spalten[0]:spalten[1]].mean(1))
+    if zeilen is None:
+        return None
+    return zeilen[0] * k, zeilen[1] * k, spalten[0] * k, spalten[1] * k
+
+
+def entwickeln(yuyv, licht, opt):
+    rgb = nach_rgb(yuyv)
+    ueber = np.clip((rgb[..., 2] - (VOLL - 30)) / 15, 0, 1)    # Blau am Anschlag
+    gruen = rgb[..., 1].copy()
+    if (ueber > 0.5).mean() > 0.05:
+        print("  Hinweis: Blau ist stellenweise uebersteuert, helle Flaechen koennen Farbstiche haben.")
+    rgb /= licht
+    # Wo Blau am Anschlag ist, stimmt auch Rot nicht mehr (rosa Lichter). Dort neutral ziehen.
+    rgb[..., 0] += ueber * (np.minimum(rgb[..., 0], rgb[..., 1]) - rgb[..., 0])
+    rgb[..., 2] += ueber * (np.maximum(rgb[..., 2], rgb[..., 1]) - rgb[..., 2])
+
+    if not opt.ganz:
+        a = finde_ausschnitt(gruen)
+        passt = False
+        if a:
+            h, b = a[1] - a[0], a[3] - a[2]
+            passt = h * b > 0.4 * BREITE * HOEHE and 0.6 < b / h < 1.7
+            if a[2] == 0 or a[3] >= BREITE - 8:
+                print("  Hinweis: Das Dia reicht bis an den Bildrand. Halter etwas verschieben?")
+        if passt:
+            rand = 16
+            rgb = rgb[a[0] + rand:a[1] - rand, a[2] + rand:a[3] - rand]
+        else:
+            print("  Hinweis: Diarahmen nicht sicher erkannt, Bild bleibt unbeschnitten.")
+
+    weiss = max(np.percentile(rgb.max(-1)[::4, ::4], 99.5), 1.0)
+    # Schwarzwert je Farbe angleichen (begrenzt), sonst werden Schatten braun.
+    schwarz = np.percentile(rgb[::4, ::4], 0.5, axis=(0, 1))
+    schwarz = np.clip(schwarz, -0.06 * weiss, 0.06 * weiss).astype(np.float32)
+    rgb = (rgb - schwarz) * (weiss / (weiss - schwarz))
+    x = np.clip(rgb / max(weiss, 1.0) * 2.0 ** opt.heller, 0, 1)
+    # Die Kamera liefert schon Gamma 1.5; mit 1.45 ergibt das zusammen etwa 2.2 (sRGB).
+    x = x ** (1 / opt.gamma)
+    bild = Image.fromarray((x * 255 + 0.5).astype(np.uint8))
+    if opt.spiegeln:
+        bild = bild.transpose(Image.FLIP_LEFT_RIGHT)
+    if opt.drehen:
+        bild = bild.rotate(-opt.drehen, expand=True)
+    return bild
+
+
+def speichern(bild, opt):
+    ziel = os.path.join(ORDNER, "scans")
+    os.makedirs(ziel, exist_ok=True)
+    name = os.path.join(ziel, datetime.datetime.now().strftime("dia-%Y%m%d-%H%M%S"))
+    if opt.png:
+        name += ".png"
+        bild.save(name)
+    else:
+        name += ".jpg"
+        bild.save(name, quality=95, subsampling=0)
+    return name
+
+
+def main():
+    p = argparse.ArgumentParser(description="Dias mit dem Rollei DF-S 50 SE scannen",
+                                add_help=False)
+    p.add_argument("-h", "--hilfe", "--help", action="help", help="diese Hilfe anzeigen")
+    p.add_argument("--kalibrieren", action="store_true", help="Lampe ohne Diahalter einmessen")
+    p.add_argument("--heller", type=float, default=0, metavar="EV",
+                   help="Bild aufhellen, z. B. 0.5 (negativ: abdunkeln)")
+    p.add_argument("--gamma", type=float, default=1.45,
+                   help="Mitteltoene, groesser = heller, Standard 1.45")
+    p.add_argument("--drehen", type=int, choices=[90, 180, 270], help="im Uhrzeigersinn drehen")
+    p.add_argument("--spiegeln", action="store_true", help="falls das Dia seitenverkehrt liegt")
+    p.add_argument("--ganz", action="store_true", help="Diarahmen nicht abschneiden")
+    p.add_argument("--png", action="store_true", help="verlustfrei als PNG speichern")
+    p.add_argument("--bilder", type=int, default=4, choices=range(1, 17), metavar="N",
+                   help="Aufnahmen je Dia mitteln (weniger Rauschen), Standard 4")
+    opt = p.parse_args()
+
+    geraet = finde_scanner()
+    print("Scanner:", geraet)
+    try:
+        for name, wert in EINSTELLUNGEN:
+            v4l2(geraet, f"--set-ctrl={name}={wert}")
+        if opt.kalibrieren:
+            kalibrieren(geraet)
+            return
+        if not os.path.exists(KALIBRIERUNG):
+            print("Noch nicht kalibriert, ich nehme Standardwerte. Besser: --kalibrieren")
+        licht = lade_licht()
+        while input("Dia einlegen und Enter druecken (q = Ende): ").strip().lower() != "q":
+            print("  scanne ...")
+            print("  gespeichert:", speichern(entwickeln(aufnehmen(geraet, opt.bilder), licht, opt), opt))
+    finally:
+        for name, wert in STANDARD:
+            try:
+                v4l2(geraet, f"--set-ctrl={name}={wert}")
+            except ScanFehler:
+                pass
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except ScanFehler as e:
+        sys.exit(f"Fehler: {e}")
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("\nAbgebrochen.")
