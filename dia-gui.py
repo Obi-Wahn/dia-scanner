@@ -275,11 +275,15 @@ class Arbeiter(threading.Thread):
         self.sichern(bild, pfad, opt)
         self.melde("ersetzt", pfad, self.vorschaubild(bild, 1400), self.vorschaubild(bild, 150))
 
-    def ganz_zeigen(self, pfad):
-        """Letzten Scan unbeschnitten ans Fenster geben, um den Rahmen zu ändern."""
+    def ganz_zeigen(self, pfad, automatisch=False):
+        """Letzten Scan unbeschnitten ans Fenster geben, um den Rahmen zu ändern.
+
+        Mit `automatisch` wird der Rahmen neu gesucht statt der zuletzt benutzte gezeigt.
+        """
         opt, roh = self.fenster.optionen(), self.rohbild
         opt = types.SimpleNamespace(**{**vars(opt), "ganz": True})
-        bild, rahmen = kern.entwickeln(roh.normal, self.licht, opt, roh.kurz, roh.rahmen)
+        bild, rahmen = kern.entwickeln(roh.normal, self.licht, opt, roh.kurz,
+                                        None if automatisch else roh.rahmen)
         self.melde("ganzbild", pfad, self.vorschaubild(bild, 1400), rahmen, opt)
 
     def eigener_rahmen(self, opt):
@@ -609,7 +613,7 @@ class Fenster(Gtk.ApplicationWindow):
     def setze_rahmen(self, rahmen, fertig=True):
         self.rahmen, self.zieht = rahmen, not fertig
         self.neuer_stand()
-        self.k_automatisch.set_sensitive(rahmen is not None)
+        self.aktualisiere_knoepfe()
 
     # ---- Aufbau
     def baue(self):
@@ -750,9 +754,18 @@ class Fenster(Gtk.ApplicationWindow):
                             tooltip_text="Der von Hand gezogene Rahmen bleibt auch beim nächsten Dia")
         c.connect("toggled", self.rahmen_behalten)
         g.pack_start(c, False, False, 0)
-        self.k_automatisch = self.knopf("Rahmen wieder automatisch", lambda *_: self.setze_rahmen(None))
-        self.k_automatisch.set_sensitive(False)
+        self.k_automatisch = self.knopf("Rahmen wieder automatisch", self.rahmen_automatisch,
+                                        "Im Live-Bild und bei „Ausschnitt ändern …“")
         g.pack_start(self.k_automatisch, False, False, 0)
+
+    def rahmen_automatisch(self, *_):
+        if self.aendert_scan():
+            self.arbeiter.befehl("ganzbild", self.letzter, True)
+        else:
+            self.setze_rahmen(None)
+
+    def aendert_scan(self):
+        return self.bearbeitet and self.stapel.get_visible_child_name() == "scan"
 
     def rahmen_behalten(self, schalter):
         self.rahmen_fest = schalter.get_active()
@@ -841,7 +854,8 @@ class Fenster(Gtk.ApplicationWindow):
         self.k_ausschnitt.set_sensitive(aenderbar and not self.werte["ganz"])
         self.k_ausschnitt.set_visible(self.stapel.get_visible_child_name() == "scan")
         self.k_ausschnitt.set_label("Ausschnitt übernehmen" if self.bearbeitet else "Ausschnitt ändern …")
-        self.k_verwerfen.set_visible(self.bearbeitet and self.k_ausschnitt.get_visible())
+        self.k_verwerfen.set_visible(self.aendert_scan())
+        self.k_automatisch.set_sensitive(bereit if self.aendert_scan() else self.rahmen is not None)
         for k in (self.k_oeffnen, self.k_loeschen):
             k.set_sensitive(self.gezeigt is not None)
 
@@ -886,7 +900,8 @@ class Fenster(Gtk.ApplicationWindow):
                 self.bearbeitet = True
                 self.scan_bild.setze(bild, rahmen=rahmen or (0, 0, 1, 1), lage=lage, ziehbar=True)
                 self.stapel.set_visible_child_name("scan")
-                self.meldung.set_text("Gelben Rahmen ziehen, dann „Ausschnitt übernehmen“.")
+                self.meldung.set_text(("" if rahmen else "Kein Diarahmen erkannt. ")
+                                      + "Gelben Rahmen ziehen, dann „Ausschnitt übernehmen“.")
                 self.aktualisiere_knoepfe()
         elif was == "gescannt":
             self.neuer_scan(*daten)

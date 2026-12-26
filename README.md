@@ -54,7 +54,7 @@ Beim ersten Mal auf „Kalibrieren“ klicken und den Anweisungen folgen. Danach
 
 Der gelbe Rahmen zeigt, was gespeichert wird. Seine Kanten und Ecken lassen sich im Live-Bild mit der Maus ziehen, in der Mitte angefasst wandert er als Ganzes. Findet das Programm keinen Rahmen, zieht man mit der Maus einen neuen auf. Ein selbst gezogener Rahmen gilt, bis ein anderes Dia zu sehen ist, danach sucht das Programm wieder selbst. Mit „Rahmen für alle Dias behalten“ bleibt er bestehen.
 
-Nach dem Scan öffnet „Ausschnitt ändern …“ das unbeschnittene Bild. „Ausschnitt übernehmen“ ersetzt dann die Datei, ohne neu zu scannen. Das geht nur beim jeweils letzten Scan.
+Nach dem Scan öffnet „Ausschnitt ändern …“ das unbeschnittene Bild. „Ausschnitt übernehmen“ ersetzt dann die Datei, ohne neu zu scannen. Das geht nur beim jeweils letzten Scan. „Rahmen wieder automatisch“ sucht den Rahmen neu, im Live-Bild und auch hier.
 
 ### Dateinamen
 
