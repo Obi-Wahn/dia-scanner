@@ -4,6 +4,10 @@ Dias mit dem **Rollei DF-S 50 SE** unter Linux scannen.
 
 Der Scanner (USB-ID `0ac8:3370`) meldet sich wie eine Webcam und läuft mit dem Treiber `uvcvideo`, der im Linux-Kernel enthalten ist. In normalen Webcam-Programmen sind die Bilder aber stark blaustichig. `dia-scan.py` stellt Belichtungszeit und Farbverstärkung direkt am Bildsensor ein, gleicht die Lampenfarbe aus und speichert fertige Bilder. Mit `dia-gui.py` gibt es dazu eine grafische Oberfläche.
 
+![Programmfenster beim Serien-Scan: Live-Bild mit erkanntem Dia, grüne Anzeige „Fertig, Dia wechseln“ und vier fertige Scans](bilder/serien-scan.png)
+
+*Die Dias auf allen Bildern hier sind gezeichnet, der Scanner war dafür nachgebildet.*
+
 ## Installation
 
 Fedora:
@@ -49,9 +53,15 @@ Beim ersten Mal auf „Kalibrieren“ klicken und den Anweisungen folgen. Danach
 - Speichern als JPEG, PNG oder TIFF, mit eigenem Ordner, Datum, Name und fortlaufender Nummer
 - den letzten Scan mit geänderten Reglern neu speichern, ohne noch einmal zu scannen
 
+Unter „Fertiger Scan“ ist das gespeicherte Bild zu sehen, der Diarahmen ist schon abgeschnitten. Ein Klick auf ein kleines Bild unten zeigt einen früheren Scan:
+
+![Programmfenster mit einem fertigen, zugeschnittenen Scan](bilder/fertiger-scan.png)
+
 ### Anzeige beim Scannen
 
 Ein großer farbiger Balken zeigt, was gerade zu tun ist:
+
+![Die vier Anzeigen untereinander: blau, gelb, rot und grün](bilder/anzeige.png)
 
 | Farbe | Bedeutung |
 | --- | --- |
