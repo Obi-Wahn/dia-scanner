@@ -46,8 +46,23 @@ Beim ersten Mal auf „Kalibrieren“ klicken und den Anweisungen folgen. Danach
 
 - Live-Bild mit Reglern für Helligkeit, Mitteltöne, Farbe und Wärme
 - Serien-Scan: scannt von selbst, sobald ein neues Dia ruhig im Fenster liegt
-- Speichern als JPEG, PNG oder TIFF, mit eigenem Ordner und fortlaufender Nummer
+- den gelben Ausschnittrahmen mit der Maus ziehen, im Live-Bild oder nach dem Scan
+- Speichern als JPEG, PNG oder TIFF, mit eigenem Ordner, Datum, Name und fortlaufender Nummer
 - den letzten Scan mit geänderten Reglern neu speichern, ohne noch einmal zu scannen
+
+### Ausschnitt korrigieren
+
+Der gelbe Rahmen zeigt, was gespeichert wird. Seine Kanten und Ecken lassen sich im Live-Bild mit der Maus ziehen, in der Mitte angefasst wandert er als Ganzes. Findet das Programm keinen Rahmen, zieht man mit der Maus einen neuen auf. Ein selbst gezogener Rahmen gilt, bis ein anderes Dia zu sehen ist, danach sucht das Programm wieder selbst. Mit „Rahmen für alle Dias behalten“ bleibt er bestehen.
+
+Nach dem Scan öffnet „Ausschnitt ändern …“ das unbeschnittene Bild. „Ausschnitt übernehmen“ ersetzt dann die Datei, ohne neu zu scannen. Das geht nur beim jeweils letzten Scan.
+
+### Dateinamen
+
+Eine Datei heißt zum Beispiel `1978-07_Urlaub-001.jpg`. Vorn steht das Datum aus dem Feld „Aufgenommen“ (`1978`, `7.1978` oder `14.7.1978`). Ist das Feld leer, steht dort der Tag des Scans. Die Nummer zählt auch nach einem Neustart hinter der höchsten vorhandenen weiter, ein neuer Scan überschreibt also keine Datei.
+
+Das Aufnahmedatum steht auch in den Bilddaten, damit Fotoprogramme richtig sortieren. Fehlen Tag oder Monat, wird dort der 1. beziehungsweise der Januar eingetragen.
+
+### Menüeintrag
 
 Einen Eintrag im Anwendungsmenü legt dieser Befehl an:
 

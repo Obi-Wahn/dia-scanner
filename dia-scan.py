@@ -690,14 +690,28 @@ def farben(yuyv, licht, kurz=None):
     return rgb, ausschnitt, float((ueber > 0.5).mean())
 
 
-def zuschneiden(feld, ausschnitt):
-    """Ausschnitt ohne den unscharfen Rand des Diarahmens."""
+def rahmen_von(ausschnitt, form):
+    """Ausschnitt ohne den unscharfen Rand des Diarahmens.
+
+    Gibt (links, oben, rechts, unten) als Anteile am Bild zurueck. So passt ein im
+    Live-Bild gezogener Rahmen auch zur vollen Aufloesung.
+    """
     if ausschnitt is None:
-        return feld
+        return None
     oben, unten, links, rechts = ausschnitt
-    rand = max(1, round(feld.shape[1] / 108))
+    hoehe, breite = form[:2]
+    rand = max(1, round(breite / 108))
     # Oben mehr, dort spiegelt die Rahmenkante
-    return feld[oben + round(1.5 * rand):unten - rand, links + rand:rechts - rand]
+    return ((links + rand) / breite, (oben + round(1.5 * rand)) / hoehe,
+            (rechts - rand) / breite, (unten - rand) / hoehe)
+
+
+def zuschneiden(feld, rahmen):
+    if rahmen is None:
+        return feld
+    hoehe, breite = feld.shape[:2]
+    links, oben, rechts, unten = rahmen
+    return feld[round(oben * hoehe):round(unten * hoehe), round(links * breite):round(rechts * breite)]
 
 
 def toene(rgb, opt, messfeld=None):
@@ -726,24 +740,88 @@ def ausrichten(bild, opt):
     return bild
 
 
-def entwickeln(yuyv, licht, opt, kurz=None):
+def rahmen_ausrichten(rahmen, opt):
+    """Rechnet einen Rahmen so um, dass er auf das Ergebnis von ausrichten() passt."""
+    links, oben, rechts, unten = rahmen
+    if opt.spiegeln:
+        links, rechts = 1 - rechts, 1 - links
+    for _ in range((opt.drehen or 0) // 90):
+        links, oben, rechts, unten = 1 - unten, links, 1 - oben, rechts
+    return links, oben, rechts, unten
+
+
+def rahmen_zurueckrechnen(rahmen, opt):
+    """Umkehrung von rahmen_ausrichten()."""
+    links, oben, rechts, unten = rahmen
+    for _ in range((opt.drehen or 0) // 90):
+        links, oben, rechts, unten = oben, 1 - rechts, unten, 1 - links
+    if opt.spiegeln:
+        links, rechts = 1 - rechts, 1 - links
+    return links, oben, rechts, unten
+
+
+def entwickeln(yuyv, licht, opt, kurz=None, rahmen=None):
+    """Gibt das fertige Bild und den benutzten Rahmen zurueck.
+
+    Ohne `rahmen` wird der Ausschnitt automatisch gesucht. Wird nichts gefunden, ist der
+    zurueckgegebene Rahmen None.
+    """
     rgb, ausschnitt, ueber = farben(yuyv, licht, kurz)
     if ueber > 0.05:
         hinweis("Blau ist stellenweise uebersteuert, helle Flaechen koennen Farbstiche haben.")
-    if ausschnitt is None:
+    if rahmen is not None:
+        pass                            # von Hand gewaehlt, die Erkennung zaehlt nicht
+    elif ausschnitt is None:
         hinweis("Diarahmen nicht sicher erkannt, Bild bleibt unbeschnitten.")
     elif ausschnitt[3] - ausschnitt[2] < 0.8 * rgb.shape[1]:
         hinweis("Das Dia liegt versetzt oder ist hochkant. Sitzt der Halter richtig?")
-    messfeld = zuschneiden(rgb, ausschnitt)
+    if rahmen is None:
+        rahmen = rahmen_von(ausschnitt, rgb.shape)
+    messfeld = zuschneiden(rgb, rahmen)
     feld = toene(rgb if opt.ganz else messfeld, opt, messfeld)
-    return ausrichten(Image.fromarray(feld), opt)
+    return ausrichten(Image.fromarray(feld), opt), rahmen
 
 
-def speichern(bild, pfad, qualitaet=95):
-    """Speichert als JPEG, PNG oder TIFF, je nach Endung."""
+def lies_datum(text):
+    """Liest ein Aufnahmedatum: 1978, 7.1978, 14.7.1978, 1978-07 oder 1978-07-14.
+
+    Gibt (Text fuer den Dateinamen, Datum) zurueck, bei leerer Eingabe None. Fehlende Teile
+    zaehlen im Datum als 1. Unlesbares ergibt einen ValueError.
+    """
+    text = re.sub(r"\s", "", text)
+    if not text:
+        return None
+    if re.fullmatch(r"\d{4}(-\d{1,2}){0,2}", text):
+        teile = [int(t) for t in text.split("-")]
+    elif re.fullmatch(r"(\d{1,2}[./]){0,2}\d{4}", text):
+        teile = [int(t) for t in re.split(r"[./]", text)][::-1]
+    else:
+        raise ValueError("Datum nicht lesbar")
+    datum = datetime.datetime(*(teile + [1, 1])[:3])
+    if not 1826 <= datum.year or datum > datetime.datetime.now():
+        raise ValueError("Datum liegt nicht in der Vergangenheit")
+    return "-".join(f"{t:02d}" for t in teile), datum
+
+
+def speichern(bild, pfad, qualitaet=95, aufgenommen=None):
+    """Speichert als JPEG, PNG oder TIFF, je nach Endung.
+
+    `aufgenommen` (datetime) wird als Aufnahmedatum in die Bilddaten geschrieben.
+    """
     os.makedirs(os.path.dirname(pfad), exist_ok=True)
     art = {".jpg": dict(quality=qualitaet, subsampling=0),
            ".tif": dict(compression="tiff_lzw")}.get(os.path.splitext(pfad)[1].lower(), {})
+    if aufgenommen and art.get("compression"):
+        # Mit LZW kann Pillow keine EXIF-Daten in TIFF schreiben, XMP schon
+        art["tiffinfo"] = {700: (
+            '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+            '<rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" '
+            f'exif:DateTimeOriginal="{aufgenommen:%Y-%m-%dT%H:%M:%S}"/></rdf:RDF></x:xmpmeta>').encode()}
+    elif aufgenommen:
+        exif = Image.Exif()
+        exif[0x8769] = {0x9003: f"{aufgenommen:%Y:%m:%d %H:%M:%S}",                # aufgenommen
+                        0x9004: f"{datetime.datetime.now():%Y:%m:%d %H:%M:%S}"}    # digitalisiert
+        art["exif"] = exif
     bild.save(pfad, dpi=(1800, 1800), **art)
     return pfad
 
@@ -800,7 +878,7 @@ def main():
             else:
                 print("  scanne ...")
                 normal, kurz = aufnehmen(scanner, opt.bilder), None
-            bild = entwickeln(normal, licht, opt, kurz)
+            bild, _ = entwickeln(normal, licht, opt, kurz)
             print("  gespeichert:", speichern(bild, neuer_pfad(opt.png)))
     finally:
         scanner.schliessen()
