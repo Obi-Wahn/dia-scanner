@@ -1,3 +1,20 @@
+# Dia-Scanner: Bilder, Messdaten und Kalibrierung bleiben immer lokal
+scans/
+kalibrierung.npz
+.aufnahme-*/
+messung.*/
+regler.*/
+*.raw
+*.npz
+*.tar.gz
+*.zip
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[pP][nN][gG]
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
+dia-info.txt
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
