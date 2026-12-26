@@ -55,13 +55,26 @@ Eine Datei heißt zum Beispiel `1978-07_Urlaub-001.jpg`. Vorn steht das Datum au
 
 Das Aufnahmedatum steht auch in den Bilddaten, damit Fotoprogramme richtig sortieren. Fehlen Tag oder Monat, wird dort der 1. beziehungsweise der Januar eingetragen.
 
-### Menüeintrag
+### Desktop-Verknüpfung
 
-Einen Eintrag im Anwendungsmenü legt dieser Befehl an:
+Im Programmordner einmal diesen Befehl aufrufen:
 
 ```bash
 python3 dia-gui.py --starter
 ```
+
+Danach steht „Dia-Scanner“ im Anwendungsmenü und lässt sich ohne Terminal starten.
+
+**Fedora mit GNOME:** Übersicht öffnen, nach „Dia-Scanner“ suchen und per Rechtsklick „An Dash anheften“ wählen. Symbole auf dem Schreibtisch zeigt GNOME normalerweise nicht an.
+
+**Linux Mint:** Ein zusätzliches Symbol auf dem Schreibtisch legen diese Befehle an:
+
+```bash
+cp ~/.local/share/applications/dia-scanner.desktop "$(xdg-user-dir DESKTOP)/"
+chmod +x "$(xdg-user-dir DESKTOP)/dia-scanner.desktop"
+```
+
+Nach einem `git pull` startet die Verknüpfung automatisch die neue Version. Nur wenn der Programmordner verschoben oder umbenannt wird, müssen die Befehle noch einmal ausgeführt werden.
 
 ## Benutzung im Terminal
 
@@ -121,7 +134,7 @@ Diese Skripte werden zum Scannen nicht gebraucht. Sie dienen dazu, Farbkorrektur
 
 ## Datenschutz
 
-Die Skripte arbeiten nur lokal und legen ihre Dateien im eigenen Ordner ab, außer du wählst in der Oberfläche einen anderen oder legst den Menüeintrag an. Scans, Messdaten, Kalibrierung und gemerkte Einstellungen sind in `.gitignore` ausgeschlossen und landen nicht versehentlich im Repository.
+Die Skripte arbeiten nur lokal und legen ihre Dateien im eigenen Ordner ab, außer du wählst in der Oberfläche einen anderen oder legst die Desktop-Verknüpfung an. Scans, Messdaten, Kalibrierung und gemerkte Einstellungen sind in `.gitignore` ausgeschlossen und landen nicht versehentlich im Repository.
 
 ## Lizenz
 
