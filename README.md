@@ -2,7 +2,7 @@
 
 Dias mit dem **Rollei DF-S 50 SE** unter Linux scannen.
 
-Der Scanner (USB-ID `0ac8:3370`) meldet sich wie eine Webcam und läuft mit dem Treiber `uvcvideo`, der im Linux-Kernel enthalten ist. In normalen Webcam-Programmen sind die Bilder aber stark blaustichig. `dia-scan.py` stellt die Kamera passend ein, gleicht die Lampenfarbe aus und speichert fertige Bilder. Mit `dia-gui.py` gibt es dazu eine grafische Oberfläche.
+Der Scanner (USB-ID `0ac8:3370`) meldet sich wie eine Webcam und läuft mit dem Treiber `uvcvideo`, der im Linux-Kernel enthalten ist. In normalen Webcam-Programmen sind die Bilder aber stark blaustichig. `dia-scan.py` stellt Belichtungszeit und Farbverstärkung direkt am Bildsensor ein, gleicht die Lampenfarbe aus und speichert fertige Bilder. Mit `dia-gui.py` gibt es dazu eine grafische Oberfläche.
 
 ## Installation
 
@@ -45,7 +45,7 @@ python3 dia-gui.py
 Beim ersten Mal auf „Kalibrieren“ klicken und den Anweisungen folgen. Danach ein Dia einschieben und auf „Scannen“ klicken oder die Leertaste oder den Copy-Knopf drücken. Außerdem gibt es:
 
 - Live-Bild mit Reglern für Helligkeit, Mitteltöne, Farbe und Wärme
-- „Helles Dia …“: zwei Belichtungen für viel hellen Himmel oder Schnee
+- „Hoher Kontrast …“: zwei Belichtungen für hellen Himmel und tiefe Schatten
 - Serien-Scan: scannt von selbst, sobald ein neues Dia ruhig im Fenster liegt
 - Speichern als JPEG, PNG oder TIFF, mit eigenem Ordner und fortlaufender Nummer
 - den letzten Scan mit geänderten Reglern neu speichern, ohne noch einmal zu scannen
@@ -72,9 +72,9 @@ python3 dia-scan.py
 
 Dia einlegen, Enter oder den Copy-Knopf am Scanner drücken, auf „gespeichert“ warten, nächstes Dia einlegen. Mit `q` und Enter wird das Programm beendet. Die Bilder liegen im Unterordner `scans/`, der schwarze Rand wird automatisch abgeschnitten.
 
-### Dias mit hellem Himmel
+### Dias mit hohem Kontrast
 
-Statt nur Enter `h` und Enter eingeben. Das Programm belichtet dann zweimal, kurz und normal, und ersetzt überbelichtete Stellen durch die kurze Aufnahme. Dafür muss der Diahalter zwischendurch einmal ganz heraus und wieder hinein, das Programm sagt jeweils Bescheid.
+Statt nur Enter `h` und Enter eingeben. Das Programm belichtet dann zweimal hintereinander: einmal passend für die hellen Stellen und einmal viermal so lang, damit die Schatten weniger rauschen. Das Dia bleibt dabei einfach liegen.
 
 ### Optionen
 
@@ -92,10 +92,17 @@ Statt nur Enter `h` und Enter eingeben. Das Programm belichtet dann zweimal, kur
 | `--bilder N` | Aufnahmen je Dia mitteln (1 bis 16, Standard 4), mehr bedeutet weniger Rauschen |
 | `--hilfe` | alle Optionen anzeigen |
 
+## Belichtung und Farben
+
+Ab Werk verstärkt der Scanner Blau am stärksten, obwohl seine Lampe schon bläulich leuchtet. Das Programm verstärkt stattdessen Rot und Grün und regelt die Belichtungszeit selbst, damit helle Stellen nicht übersteuern. Beim Beenden stellt es die Werkswerte wieder her. Verändert werden nur flüchtige Werte, der dauerhafte Speicher des Scanners bleibt unberührt. Nach dem Ab- und Anstecken gelten auf jeden Fall wieder die Werkswerte.
+
+Lässt sich der Bildsensor nicht direkt einstellen, meldet das Programm das und überlässt die Belichtung der Kamera. Für die Aufnahme mit hohem Kontrast muss der Diahalter dann zwischendurch einmal heraus und wieder hinein.
+
+Eine Kalibrierung aus einer älteren Version wird umgerechnet. Am genauesten sind die Farben, wenn neu kalibriert wird.
+
 ## Bekannte Einschränkungen
 
-- Sehr helle Stellen, zum Beispiel Himmel, können blass wirken, weil der Scanner Blau übersteuert. Dagegen hilft die Doppelbelichtung mit `h`.
-- Die grafische Oberfläche mit Serien-Scan ist bisher nur mit einem nachgebildeten Scanner getestet, die Doppelbelichtung nur mit einzelnen Aufnahmen.
+- Einzelne Funktionen der grafischen Oberfläche, vor allem der Serien-Scan, sind bisher nur mit einem nachgebildeten Scanner getestet.
 - Flecken, die auf jedem Bild an derselben Stelle sitzen, sind Staub im Scanner.
 
 ## Messhilfen
