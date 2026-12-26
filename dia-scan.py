@@ -459,6 +459,59 @@ def entmischen(rgb):
     return rgb
 
 
+def begradigen(rgb, kennlinie):
+    """Macht die Werte je Farbe genau linear, siehe kennlinie_messen()."""
+    if kennlinie is not None:
+        for c, (gemessen, soll) in enumerate(kennlinie):
+            rgb[..., c] = np.interp(rgb[..., c], gemessen, soll)
+    return rgb
+
+
+def kennlinie_messen(scanner):
+    """Misst die Lampe mit verschieden langen Belichtungen, ohne Diahalter.
+
+    Rot und Gruen nehmen bei dieser Verstaerkung nicht genau im gleichen Mass zu wie Blau.
+    Ohne Ausgleich haetten dunklere Flaechen einen Gruenstich. Gibt je Farbe gemessene und
+    richtige Werte zurueck, oder None, wenn die Messung nicht plausibel ist.
+    """
+    b, h = VORSCHAU
+    with Kamera(scanner.geraet, b, h) as kamera:
+        kamera.bild()
+        regler = Belichtung(scanner.sensor, scanner.zeit)
+        for _ in range(10 * (regler.WARTEN + 1)):
+            if regler.bild(kamera.bild()):
+                break
+        laengste = regler.zeit
+        zeiten = sorted({max(1, round(laengste * f)) for f in (0.06, 0.12, 0.2, 0.3, 0.45, 0.65, 0.85, 1)})
+        werte = []
+        for zeit in zeiten:
+            regler.setze(zeit)
+            for _ in range(regler.WARTEN):
+                kamera.bild()
+            feld = _mitteln(kamera, 3)[h * 3 // 8:h * 5 // 8, b * 3 // 8:b * 5 // 8]
+            werte.append(entmischen(nach_rgb(feld)).mean((0, 1)))
+    werte, zeiten = np.array(werte, np.float64), np.array(zeiten, np.float64)
+    linien = []
+    for v in werte.T:
+        if len(zeiten) < 6 or (np.diff(v) <= 0).any():
+            return None
+        soll = zeiten * (v[-1] / zeiten[-1])
+        if np.abs(soll - v).max() > 0.15 * v[-1]:
+            return None
+        # An beiden Enden gerade verlaengern
+        steigung = np.diff(soll)[[0, -1]] / np.diff(v)[[0, -1]]
+        linien.append([[v[0] - 50, *v, v[-1] + 100],
+                       [soll[0] - 50 * steigung[0], *soll, soll[-1] + 100 * steigung[1]]])
+    return np.array(linien)
+
+
+class Licht:
+    """Kalibrierung, passend zu einer Bildgroesse: Lampenhelligkeit und Kennlinie."""
+
+    def __init__(self, feld, kennlinie=None):
+        self.feld, self.kennlinie = feld, kennlinie
+
+
 def _polynom(h, w):
     yy, xx = np.meshgrid(np.linspace(-1, 1, h), np.linspace(-1, 1, w), indexing="ij")
     return np.stack([xx**i * yy**j for i in range(5) for j in range(5 - i)], -1)
@@ -474,7 +527,12 @@ def kalibrieren(scanner, bedienung):
         raise ScanFehler("Das Bild ist nicht gleichmaessig hell. Steckt der Halter noch drin?")
     if (klein.max(-1) > VOLL - 12).mean() > 0.01:
         raise ScanFehler("Die Aufnahme ist ueberbelichtet. Bitte noch einmal versuchen.")
-    klein = entmischen(klein)
+    kennlinie = None
+    if scanner.sensor:
+        kennlinie = kennlinie_messen(scanner)
+        if kennlinie is None:
+            hinweis("Die Kennlinie liess sich nicht messen. Farben koennen leicht abweichen.")
+    klein = begradigen(entmischen(klein), kennlinie)
     mitte = klein[40:80, 55:107].reshape(-1, 3).mean(0)
     # Glatte Flaeche anpassen, damit Staub auf der Lampe nicht mitkalibriert wird.
     basis = _polynom(121, 162).reshape(-1, 15)
@@ -487,33 +545,35 @@ def kalibrieren(scanner, bedienung):
             rest = werte - basis @ k
             gut = np.abs(rest) < 2.5 * rest[gut].std() + 1e-3
         koeff.append(k)
-    np.savez(KALIBRIERUNG, koeff=np.array(koeff), mitte=mitte,
-             verstaerkung=scanner.verstaerkung)
+    np.savez(KALIBRIERUNG, koeff=np.array(koeff), mitte=mitte, verstaerkung=scanner.verstaerkung,
+             **({} if kennlinie is None else dict(kennlinie=kennlinie)))
     print("Lampenfarbe R:G:B = %.0f:%.0f:%.0f" % tuple(mitte))
     print("Kalibrierung gespeichert.")
 
 
 def lade_licht(verstaerkung, breite=BREITE, hoehe=HOEHE):
-    """Lampenhelligkeit je Bildpunkt und Farbe, relativ zu Gruen in der Bildmitte.
+    """Laedt die Kalibrierung, die Lampenhelligkeit relativ zu Gruen in der Bildmitte.
 
     Eine mit anderer Verstaerkung gemessene Kalibrierung wird umgerechnet.
     """
-    koeff, mitte, gemessen = None, WEISS_STANDARD, None
+    koeff, mitte, gemessen, kennlinie = None, WEISS_STANDARD, None, None
     if os.path.exists(KALIBRIERUNG):
         with np.load(KALIBRIERUNG) as daten:
             koeff, mitte = daten["koeff"], daten["mitte"]
             gemessen = daten["verstaerkung"] if "verstaerkung" in daten else None
+            if "kennlinie" in daten and tuple(gemessen) == tuple(verstaerkung):
+                kennlinie = daten["kennlinie"]
     if gemessen is None:            # Standardwerte und Dateien aelterer Versionen
         gemessen, mitte = WERK, entmischen(mitte.copy())
         koeff = None if koeff is None else entmischen(koeff.T.copy()).T
     faktor = np.divide(verstaerkung, gemessen).astype(np.float32)
     mitte = mitte * faktor
     if koeff is None:
-        return mitte / mitte[1]
+        return Licht(mitte / mitte[1])
     klein = np.tensordot(_polynom(122, 162), koeff, axes=([2], [1])) * faktor
     gross = [np.asarray(Image.fromarray(klein[..., c].astype(np.float32))
                         .resize((breite, hoehe), Image.BICUBIC)) for c in range(3)]
-    return np.maximum(np.stack(gross, -1) / np.float32(mitte[1]), 0.02)
+    return Licht(np.maximum(np.stack(gross, -1) / np.float32(mitte[1]), 0.02), kennlinie)
 
 
 def finde_ausschnitt(gruen):
@@ -557,12 +617,14 @@ def finde_ausschnitt(gruen):
     return a if flaeche > 0.4 and 0.6 < seiten < 1.7 else None
 
 
-def verbinden(lang, kurz):
-    """Ersetzt in `lang` die uebersteuerten Stellen durch die kurze Aufnahme."""
-    if (kurz[::4, ::4].max(-1) > VOLL - 20).mean() > 0.02:
+def verbinden(lang, hell, kurz, kurz_hell):
+    """Ersetzt in `lang` die uebersteuerten Stellen durch die kurze Aufnahme.
+
+    `hell` und `kurz_hell` sind die hoechsten Rohwerte je Bildpunkt.
+    """
+    if (kurz_hell[::4, ::4] > VOLL - 20).mean() > 0.02:
         hinweis("Kurze Aufnahme ist selbst zu hell, sie wird nicht verwendet.")
         return False
-    hell = lang.max(-1)
     anteil = np.clip((hell - (VOLL - 50)) / 30, 0, 1)
     probe, kprobe, hell = lang[::4, ::4], kurz[::4, ::4], hell[::4, ::4]
     # Mittlere Helligkeiten, in denen beide Aufnahmen gut belichtet sind
@@ -586,13 +648,17 @@ def verbinden(lang, kurz):
 
 def farben(yuyv, licht, kurz=None):
     """Rohbild mit ausgeglichener Lampenfarbe. Gibt (rgb, ausschnitt, anteil_uebersteuert)."""
-    rgb = nach_rgb(yuyv)
-    ueber = np.clip((rgb[..., 2] - (VOLL - 30)) / 15, 0, 1)    # Blau am Anschlag
-    if kurz is not None and verbinden(rgb, nach_rgb(kurz)):
+    def lesen(feld):
+        rgb = nach_rgb(feld)
+        hell, blau = rgb.max(-1), rgb[..., 2].copy()
+        return begradigen(entmischen(rgb), licht.kennlinie), hell, blau
+
+    rgb, hell, blau = lesen(yuyv)
+    ueber = np.clip((blau - (VOLL - 30)) / 15, 0, 1)    # Blau am Anschlag
+    if kurz is not None and verbinden(rgb, hell, *lesen(kurz)[:2]):
         ueber[:] = 0
     ausschnitt = finde_ausschnitt(rgb[..., 1])
-    entmischen(rgb)
-    rgb /= licht
+    rgb /= licht.feld
     # Wo Blau am Anschlag ist, stimmt auch Rot nicht mehr (rosa Lichter). Dort neutral ziehen.
     rgb[..., 0] += ueber * (np.minimum(rgb[..., 0], rgb[..., 1]) - rgb[..., 0])
     rgb[..., 2] += ueber * (np.maximum(rgb[..., 2], rgb[..., 1]) - rgb[..., 2])
