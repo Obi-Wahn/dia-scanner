@@ -630,7 +630,7 @@ class Fenster(Gtk.ApplicationWindow):
         seite = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER)
         seite.set_size_request(310, -1)
         quer.pack_start(seite, False, False, 0)
-        rechts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=10)
+        rechts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin=8)
         seite.add(rechts)
         self.baue_bildregler(self.gruppe(rechts, "Bild"))
         self.baue_ausrichtung(self.gruppe(rechts, "Ausrichtung"))
@@ -645,7 +645,7 @@ class Fenster(Gtk.ApplicationWindow):
 
     @staticmethod
     def gruppe(eltern, titel):
-        rahmen = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        rahmen = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         ueberschrift = Gtk.Label(xalign=0)
         ueberschrift.set_markup(f"<b>{titel}</b>")
         rahmen.pack_start(ueberschrift, False, False, 0)
@@ -724,10 +724,14 @@ class Fenster(Gtk.ApplicationWindow):
     def baue_letzter(self, g):
         self.k_neu = self.knopf("Mit aktuellen Reglern neu speichern", self.neu_speichern,
                                 "Ersetzt die Datei des letzten Scans, ohne neu zu scannen")
-        self.k_oeffnen = self.knopf("Im Bildbetrachter öffnen", lambda *_: self.oeffnen(self.gezeigt))
-        self.k_loeschen = self.knopf("In den Papierkorb", self.loeschen)
-        for k in (self.k_neu, self.k_oeffnen, self.k_loeschen):
-            g.pack_start(k, False, False, 0)
+        self.k_oeffnen = self.knopf("Öffnen", lambda *_: self.oeffnen(self.gezeigt),
+                                    "Im Bildbetrachter öffnen")
+        self.k_loeschen = self.knopf("Papierkorb", self.loeschen, "In den Papierkorb verschieben")
+        g.pack_start(self.k_neu, False, False, 0)
+        reihe = Gtk.Box(spacing=6, homogeneous=True)
+        for k in (self.k_oeffnen, self.k_loeschen):
+            reihe.pack_start(k, True, True, 0)
+        g.pack_start(reihe, False, False, 0)
 
     # ---- Anzeige
     def zeige_naechsten(self):
