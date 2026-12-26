@@ -49,6 +49,21 @@ Beim ersten Mal auf „Kalibrieren“ klicken und den Anweisungen folgen. Danach
 - Speichern als JPEG, PNG oder TIFF, mit eigenem Ordner, Datum, Name und fortlaufender Nummer
 - den letzten Scan mit geänderten Reglern neu speichern, ohne noch einmal zu scannen
 
+### Anzeige beim Scannen
+
+Ein großer farbiger Balken zeigt, was gerade zu tun ist:
+
+| Farbe | Bedeutung |
+| --- | --- |
+| Blau | Nächstes Dia einlegen |
+| Gelb | Dia erkannt, ruhig liegen lassen |
+| Rot | Aufnahme läuft, Dia nicht bewegen |
+| Grün | Beide Belichtungen sind fertig, Dia wechseln |
+
+Dazu gibt es Töne: ein tiefer Ton, wenn die Aufnahme beginnt, und zwei helle, wenn das Dia gewechselt werden darf. Drei tiefe Töne melden, dass ein Bild nicht gespeichert werden konnte. Der Serien-Scan hält dann an. Mit dem Häkchen „Ton“ lassen sich die Töne abschalten.
+
+Das Bild wird fertiggestellt, während das nächste Dia schon eingelegt wird. Sieht ein neues Dia dem vorigen sehr ähnlich, startet der Serien-Scan eventuell nicht von selbst. Dann „Scannen“ oder den Copy-Knopf drücken.
+
 ### Dateinamen
 
 Eine Datei heißt zum Beispiel `1978-07_Urlaub-001.jpg`. Vorn steht das Datum aus dem Feld „Aufgenommen“ (`1978`, `7.1978` oder `14.7.1978`). Ist das Feld leer, steht dort der Tag des Scans. Die Nummer zählt auch nach einem Neustart hinter der höchsten vorhandenen weiter, ein neuer Scan überschreibt also keine Datei.
@@ -120,7 +135,7 @@ Beim Kalibrieren misst das Programm auch, wie Rot, Grün und Blau auf die Belich
 
 ## Bekannte Einschränkungen
 
-- Einzelne Funktionen der grafischen Oberfläche, vor allem der Serien-Scan, sind bisher nur mit einem nachgebildeten Scanner getestet.
+- Einzelne Funktionen der grafischen Oberfläche, zum Beispiel die Anzeige mit Tönen beim Serien-Scan, sind bisher nur mit einem nachgebildeten Scanner getestet.
 - Flecken, die auf jedem Bild an derselben Stelle sitzen, sind Staub im Scanner.
 
 ## Messhilfen

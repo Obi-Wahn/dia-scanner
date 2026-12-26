@@ -18,9 +18,11 @@ import re
 import select
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import types
+import wave
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -39,7 +41,7 @@ EINSTELLUNGEN = os.path.join(ORDNER, "dia-gui.json")
 SYMBOL = os.path.join(ORDNER, "dia-scanner.svg")
 STARTER = "dia-scanner"             # Name der .desktop-Datei, daran erkennt der Desktop das Fenster
 BILD_STANDARD = dict(heller=0.0, gamma=1.45, saettigung=1.0, waerme=0.0)
-STANDARD = dict(BILD_STANDARD, drehen=0, spiegeln=False, ganz=False, bilder=4, automatik=False,
+STANDARD = dict(BILD_STANDARD, drehen=0, spiegeln=False, ganz=False, bilder=4, automatik=False, ton=True,
                 ordner=os.path.join(ORDNER, "scans"), name="dia", aufgenommen="", format="jpg", qualitaet=95)
 VORSCHAU = kern.VORSCHAU
 VORSCHAU_BYTES = VORSCHAU[0] * VORSCHAU[1] * 2
@@ -124,9 +126,16 @@ class DiaErkennung:
                    for _, k, h in self.verlauf)
 
     @property
+    def lage(self):
+        """„leer“, „neu“ oder „gescannt“ (das zuletzt gescannte Dia liegt noch im Fenster)."""
+        if self.gescannt is not None and (
+                not self.da or abs(self.gescannt - self.klein).mean() <= self.NEU):
+            return "gescannt"
+        return "neu" if self.da else "leer"
+
+    @property
     def neues_dia(self):
-        return self.da and self.ruhig and (
-            self.gescannt is None or abs(self.gescannt - self.klein).mean() > self.NEU)
+        return self.lage == "neu" and self.ruhig
 
 
 class Arbeiter(threading.Thread):
@@ -139,7 +148,9 @@ class Arbeiter(threading.Thread):
         self.weckruf = os.pipe()
         self.ende = False
         self.erkennung = DiaErkennung()
-        self.rohbild = None             # (normal, kurz, aufgenommen) des letzten Scans
+        self.rohbild = None             # (pfad, normal, kurz, aufgenommen) des letzten Scans
+        self.scannt = False             # geführter Ablauf gehört zu einer Aufnahme
+        self.entwickler = None          # Thread, der den letzten Scan fertigstellt
         kern.hinweis = lambda text: self.melde("hinweis", text)
 
     # ---- vom Fenster aufgerufen
@@ -172,6 +183,7 @@ class Arbeiter(threading.Thread):
             finally:
                 if scanner:
                     scanner.schliessen()
+                self.entwickelt()
 
     def pause(self, sekunden):
         bis = time.monotonic() + sekunden
@@ -198,6 +210,7 @@ class Arbeiter(threading.Thread):
                     elif befehl == "hell":
                         self.scan(False, doppelt=True)
                     elif befehl == "kalibrieren":
+                        self.scannt = False
                         self.melde("arbeit", "Kalibrieren …")
                         kern.kalibrieren(self.scanner, self)
                         self.lade_licht()
@@ -229,42 +242,68 @@ class Arbeiter(threading.Thread):
         text = text.strip().replace("druecken", "drücken").replace("Enter oder Copy", "„Weiter“ oder den Copy-Knopf")
         self.melde("schritt", text)
         self.live(gefuehrt=True)
-        self.melde("arbeit", "Einen Moment …")
+        if self.scannt:
+            self.melde("aufnahme")
+        else:
+            self.melde("arbeit", "Einen Moment …")
         return ""
 
     def scan(self, eingeregelt, doppelt=False):
         opt = self.fenster.optionen()
         gesehen = getattr(self.erkennung, "klein", None)
-        self.melde("arbeit", "Scanne … Dia bitte nicht bewegen")
+        self.scannt = True
+        self.melde("aufnahme")
         if doppelt or self.scanner.sensor:
             normal, kurz = kern.aufnehmen_doppelt(self.scanner, opt.bilder, self)
             gesehen = getattr(self.erkennung, "klein", None)
         else:
             normal, kurz = kern.aufnehmen(self.scanner, opt.bilder, regeln=not eingeregelt), None
-        opt = self.fenster.optionen()       # Regler können sich inzwischen geändert haben
-        bild = kern.entwickeln(normal, self.licht, opt, kurz)
-        aufgenommen = None
-        try:
-            datum = kern.lies_datum(str(opt.aufgenommen))
-            aufgenommen = datum and datum[1]
-        except ValueError:
-            self.melde("hinweis", "Das Aufnahmedatum ist nicht lesbar, der Name enthält das heutige Datum.")
-        self.rohbild = (normal, kurz, aufgenommen)
-        pfad = naechster_pfad(opt.ordner, dateiname(opt), opt.format)
-        self.sichern(bild, pfad, opt)
+        self.scannt = False
+        # Ab hier darf das Dia heraus. Entwickelt wird nebenher, damit das Live-Bild den Wechsel sieht.
         self.erkennung.gescannt, self.erkennung.weg = gesehen, 0
-        self.melde("gescannt", pfad, self.vorschaubild(bild, 1400), self.vorschaubild(bild, 150))
+        self.melde("aufgenommen")
+        self.entwickelt()
+        self.entwickler = threading.Thread(target=self.fertigstellen, daemon=True, args=(
+            normal, kurz, self.licht, self.fenster.optionen()))
+        self.entwickler.start()
+
+    def entwickelt(self):
+        """Wartet, bis der letzte Scan gespeichert ist."""
+        if self.entwickler:
+            self.entwickler.join()
+            self.entwickler = None
+
+    def fertigstellen(self, normal, kurz, licht, opt):
+        """Entwickelt und speichert eine Aufnahme, läuft in einem eigenen Thread."""
+        try:
+            bild = kern.entwickeln(normal, licht, opt, kurz)
+            aufgenommen = None
+            try:
+                datum = kern.lies_datum(str(opt.aufgenommen))
+                aufgenommen = datum and datum[1]
+            except ValueError:
+                self.melde("hinweis", "Das Aufnahmedatum ist nicht lesbar, der Name enthält das heutige Datum.")
+            pfad = naechster_pfad(opt.ordner, dateiname(opt), opt.format)
+            self.rohbild = (pfad, normal, kurz, aufgenommen)
+            self.sichern(bild, pfad, opt)
+            self.melde("gescannt", pfad, self.vorschaubild(bild, 1400), self.vorschaubild(bild, 150))
+        except Exception as e:          # muss auffallen, das Dia ist womöglich schon heraus
+            self.melde("speicherfehler", str(e) or type(e).__name__)
 
     def sichern(self, bild, pfad, opt):
         try:
-            kern.speichern(bild, pfad, opt.qualitaet, self.rohbild[2])
+            kern.speichern(bild, pfad, opt.qualitaet, self.rohbild[3])
         except OSError as e:
             raise kern.ScanFehler(f"Speichern nicht möglich: {e}")
 
     def neu_entwickeln(self, pfad):
         """Letzten Scan mit den aktuellen Reglern noch einmal speichern."""
+        self.entwickelt()
+        if not self.rohbild or self.rohbild[0] != pfad:
+            return
+        _, normal, kurz, _ = self.rohbild
         opt = self.fenster.optionen()
-        bild = kern.entwickeln(self.rohbild[0], self.licht, opt, self.rohbild[1])
+        bild = kern.entwickeln(normal, self.licht, opt, kurz)
         self.sichern(bild, pfad, opt)
         self.melde("ersetzt", pfad, self.vorschaubild(bild, 1400), self.vorschaubild(bild, 150))
 
@@ -298,8 +337,7 @@ class Arbeiter(threading.Thread):
                     if befehl in ("ende", "abbrechen") and (gefuehrt or self.ende):
                         raise Abbruch
                     if befehl.startswith("neu:"):
-                        if self.rohbild:
-                            self.neu_entwickeln(befehl[4:])
+                        self.neu_entwickeln(befehl[4:])
                     elif befehl == "weiter":
                         if gefuehrt:
                             return befehl
@@ -348,7 +386,78 @@ class Arbeiter(threading.Thread):
             o, u, l, r = ausschnitt
             ImageDraw.Draw(bild).rectangle((l + 2, o + 2, r - 3, u - 3), outline=(255, 170, 0), width=2)
         bild = bild.resize((640, 480), Image.BILINEAR)      # 5:4-Vorschau entzerren
-        self.melde("live", kern.ausrichten(bild, opt), self.erkennung.da, self.erkennung.ruhig)
+        self.melde("live", kern.ausrichten(bild, opt), self.erkennung.lage)
+
+
+class Ton:
+    """Spielt kurze Tonfolgen, ohne das Fenster aufzuhalten."""
+    FOLGEN = dict(start=((330, 0.12),), fertig=((660, 0.14), (990, 0.28)),
+                  fehler=((220, 0.25), (0, 0.08), (220, 0.25), (0, 0.08), (220, 0.4)))
+    PROGRAMME = (["paplay"], ["pw-play"], ["aplay", "-q"])
+    RATE = 44100
+
+    def __init__(self, fenster):
+        self.fenster = fenster
+        self.ordner = tempfile.TemporaryDirectory(prefix="dia-ton-")
+        for name, folge in self.FOLGEN.items():
+            with wave.open(self.pfad(name), "wb") as w:
+                w.setparams((1, 2, self.RATE, 0, "NONE", None))
+                w.writeframes(b"".join(self.welle(*ton) for ton in folge))
+
+    def pfad(self, name):
+        return os.path.join(self.ordner.name, name + ".wav")
+
+    def welle(self, hoehe, dauer):
+        t = np.arange(int(self.RATE * dauer)) / self.RATE
+        rampe = np.clip(np.minimum(t, dauer - t) / 0.01, 0, 1)      # gegen Knacken
+        return (np.sin(2 * np.pi * hoehe * t) * rampe * 0.5 * 32767).astype("<i2").tobytes()
+
+    def spiele(self, name):
+        if self.fenster.optionen().ton:
+            threading.Thread(target=self.abspielen, args=(self.pfad(name),), daemon=True).start()
+
+    def abspielen(self, pfad):
+        for programm in self.PROGRAMME:
+            try:
+                if subprocess.run([*programm, pfad], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, timeout=5).returncode == 0:
+                    return
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        GLib.idle_add(lambda: self.fenster.get_display().beep())
+
+
+class Signal(Gtk.Box):
+    """Große farbige Anzeige, die auch mit Blick auf den Scanner auffällt."""
+    FARBEN = dict(ruhe=("#3d3d3d", "#ffffff"), einlegen=("#1a5fb4", "#ffffff"),
+                  warten=("#f5c211", "#000000"), aufnahme=("#c01c28", "#ffffff"),
+                  fertig=("#1a7f4b", "#ffffff"))
+    STIL = (".signal { border-radius: 8px; padding: 10px 16px; }"
+            ".signal .titel { font-size: 26pt; font-weight: bold; }"
+            ".signal .text { font-size: 12pt; }"
+            + "".join(f".signal.{n}, .signal.{n} label {{ background: {h}; color: {v}; }}"
+                      for n, (h, v) in FARBEN.items()))
+
+    def __init__(self):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.get_style_context().add_class("signal")
+        self.titel = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.titel.get_style_context().add_class("titel")
+        self.text = Gtk.Label(xalign=0, wrap=True)
+        self.text.get_style_context().add_class("text")
+        self.pack_start(self.titel, False, False, 0)
+        self.pack_start(self.text, False, False, 0)
+        self.stand = None
+
+    def setze(self, art, titel, text):
+        if self.stand == (art, titel, text):
+            return
+        self.stand = art, titel, text
+        for name in self.FARBEN:
+            self.get_style_context().remove_class(name)
+        self.get_style_context().add_class(art)
+        self.titel.set_text(titel)
+        self.text.set_text(text)
 
 
 class Bildflaeche(Gtk.ScrolledWindow):
@@ -361,7 +470,7 @@ class Bildflaeche(Gtk.ScrolledWindow):
     def __init__(self, text):
         super().__init__(hscrollbar_policy=Gtk.PolicyType.EXTERNAL,
                          vscrollbar_policy=Gtk.PolicyType.EXTERNAL)
-        self.set_size_request(480, 340)
+        self.set_size_request(480, 190)
         self.get_style_context().add_class("bildflaeche")
         self.pixbuf = None
         self.masse = None
@@ -406,6 +515,10 @@ class Fenster(Gtk.ApplicationWindow):
         self.letzter = None             # nur dieser lässt sich neu entwickeln
         self.gezeigt = None
         self.modus = "getrennt"
+        self.lage = "leer"              # was im Fenster liegt, siehe DiaErkennung.lage
+        self.anzahl = 0                 # Aufnahmen seit dem Start
+        self.fehler = None              # letzter Scan ließ sich nicht speichern
+        self.ton = Ton(self)
         self.baue()
         self.arbeiter = Arbeiter(self)
         self.connect("delete-event", self.schliessen)
@@ -429,7 +542,7 @@ class Fenster(Gtk.ApplicationWindow):
     def baue(self):
         stil = Gtk.CssProvider()
         stil.load_from_data(b".bildflaeche, .bildflaeche image, .bildflaeche label"
-                            b" { background: #1f1f1f; color: #b0b0b0; }")
+                            b" { background: #1f1f1f; color: #b0b0b0; }" + Signal.STIL.encode())
         Gtk.StyleContext.add_provider_for_screen(self.get_screen(), stil,
                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         kopf = Gtk.HeaderBar(show_close_button=True, title="Dia-Scanner")
@@ -450,14 +563,15 @@ class Fenster(Gtk.ApplicationWindow):
         self.stapel = Gtk.Stack()
         self.stapel.add_titled(self.live_bild, "live", "Live-Bild")
         self.stapel.add_titled(self.scan_bild, "scan", "Fertiger Scan")
+        self.signal = Signal()
+        self.signal.setze("ruhe", "Einen Moment …", "Suche den Scanner.")
+        links.pack_start(self.signal, False, False, 0)
         links.pack_start(Gtk.StackSwitcher(stack=self.stapel, halign=Gtk.Align.CENTER), False, False, 0)
         links.pack_start(self.stapel, True, True, 0)
         self.stapel.connect("notify::visible-child", lambda *_: self.aktualisiere_knoepfe())
 
-        self.status = Gtk.Label(xalign=0, wrap=True)
         self.meldung = Gtk.Label(xalign=0, wrap=True)
         self.meldung.get_style_context().add_class("dim-label")
-        links.pack_start(self.status, False, False, 0)
         links.pack_start(self.meldung, False, False, 0)
 
         reihe = Gtk.Box(spacing=8)
@@ -478,6 +592,10 @@ class Fenster(Gtk.ApplicationWindow):
         text = Gtk.Label(label="Serien-Scan (automatisch)",
                          tooltip_text="Scannt von selbst, sobald ein neues Dia ruhig im Fenster liegt")
         reihe.pack_end(text, False, False, 0)
+        ton = Gtk.CheckButton(label="Ton", active=self.werte["ton"], margin_end=12, tooltip_text=(
+            "Ein tiefer Ton: Aufnahme beginnt. Zwei helle Töne: Dia wechseln."))
+        ton.connect("toggled", lambda s: self.setze_wert("ton", s.get_active()))
+        reihe.pack_end(ton, False, False, 0)
 
         rolle = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER)
         rolle.set_size_request(-1, 135)
@@ -595,25 +713,35 @@ class Fenster(Gtk.ApplicationWindow):
         self.l_naechster.set_text("Nächste Datei: " + os.path.basename(
             naechster_pfad(w["ordner"], dateiname(self.optionen()), w["format"])))
 
-    def setze_modus(self, modus, text=None):
+    def setze_modus(self, modus, titel=None, text="", art="ruhe"):
         self.modus = modus
         self.aktualisiere_knoepfe()
-        if text is None:
+        if titel is None:
             self.aktualisiere_status()
         else:
-            self.status.set_text(text)
+            self.signal.setze(art, titel, text)
 
-    def aktualisiere_status(self, da=None, ruhig=None):
+    def aktualisiere_status(self):
         if self.modus != "bereit":
             return
-        if self.werte["automatik"]:
-            text = ("Serien-Scan läuft: nächstes Dia einschieben." if not da else
-                    "Serien-Scan läuft: Dia erkannt …" if not ruhig else
-                    "Dia ist gescannt. Nächstes Dia einschieben.")
+        serie = self.werte["automatik"]
+        anzahl = f"{self.anzahl} {'Dia' if self.anzahl == 1 else 'Dias'} aufgenommen. " if self.anzahl else ""
+        if self.fehler:
+            self.signal.setze("aufnahme", "✖  Nicht gespeichert", self.fehler)
+        elif self.lage == "gescannt":
+            self.signal.setze("fertig", "✔  Fertig, Dia wechseln", anzahl + (
+                "Startet das nächste Dia nicht von selbst, „Scannen“ drücken." if serie else
+                "Danach „Scannen“ oder den Copy-Knopf drücken."))
+        elif not serie:
+            self.signal.setze("ruhe", "Bereit", "Dia einschieben, dann „Scannen“ oder den Copy-Knopf drücken.")
+        elif self.lage == "leer":
+            self.signal.setze("einlegen", "➜  Nächstes Dia einlegen", anzahl + "Die Aufnahme startet von selbst.")
         else:
-            text = "Bereit. Dia einschieben, dann Scannen oder den Copy-Knopf drücken."
-        if self.status.get_text() != text:
-            self.status.set_text(text)
+            self.signal.setze("warten", "Dia erkannt, ruhig liegen lassen", "Die Aufnahme startet gleich.")
+
+    def zeige_aufnahme(self):
+        self.setze_modus("arbeit", "●  Aufnahme läuft", "Dia nicht bewegen, bis die Anzeige grün wird.",
+                         "aufnahme")
 
     def aktualisiere_knoepfe(self):
         bereit, schritt = self.modus == "bereit", self.modus == "schritt"
@@ -629,9 +757,9 @@ class Fenster(Gtk.ApplicationWindow):
     def ereignis(self, was, *daten):
         """Nachrichten des Arbeits-Threads, läuft im Fenster-Thread."""
         if was == "live":
-            bild, da, ruhig = daten
+            bild, self.lage = daten
             self.live_bild.setze(bild)
-            self.aktualisiere_status(da, ruhig)
+            self.aktualisiere_status()
         elif was == "verbunden":
             self.kopf.set_subtitle("Scanner verbunden")
             self.meldung.set_text("" if daten[0] else
@@ -645,15 +773,32 @@ class Fenster(Gtk.ApplicationWindow):
         elif was == "getrennt":
             self.kopf.set_subtitle("Kein Scanner")
             self.live_bild.setze(None, "Kein Scanner")
-            self.setze_modus("getrennt", daten[0])
+            self.setze_modus("getrennt", "Kein Scanner", daten[0])
         elif was == "bereit":
             self.setze_modus("bereit")
         elif was == "arbeit":
             self.meldung.set_text("")
             self.setze_modus("arbeit", daten[0])
+        elif was == "aufnahme":
+            self.meldung.set_text("")
+            self.fehler = None
+            self.zeige_aufnahme()
+            self.ton.spiele("start")
+        elif was == "aufgenommen":
+            self.anzahl += 1
+            self.letzter = None         # bis der neue Scan entwickelt ist
+            self.lage = "gescannt"
+            self.setze_modus("bereit")
+            self.ton.spiele("fertig")
+        elif was == "speicherfehler":
+            self.fehler = daten[0]
+            self.anzahl -= 1
+            self.s_auto.set_active(False)       # sonst gehen weitere Dias verloren
+            self.aktualisiere_status()
+            self.ton.spiele("fehler")
         elif was == "schritt":
             self.stapel.set_visible_child_name("live")
-            self.setze_modus("schritt", daten[0])
+            self.setze_modus("schritt", "Bitte jetzt:", daten[0], "einlegen")
         elif was == "hinweis":
             self.meldung.set_text(daten[0])
         elif was == "gescannt":
@@ -687,9 +832,8 @@ class Fenster(Gtk.ApplicationWindow):
         # Im Serienbetrieb beim Live-Bild bleiben, sonst das Ergebnis zeigen
         self.zeige_scan(k, wechseln=not self.werte["automatik"])
         self.zeige_naechsten()
-        if not self.meldung.get_text():
+        if not self.meldung.get_text() or self.meldung.get_text().startswith("Gespeichert: "):
             self.meldung.set_text("Gespeichert: " + pfad)
-        self.get_display().beep()
         GLib.timeout_add(100, self.ans_ende)
 
     def ans_ende(self):
@@ -709,7 +853,7 @@ class Fenster(Gtk.ApplicationWindow):
         if self.modus == "schritt":
             self.arbeiter.befehl("weiter")
         elif self.modus == "bereit":
-            self.setze_modus("arbeit", "Scanne …")
+            self.zeige_aufnahme()
             self.arbeiter.befehl("scan")
 
     def taste(self, _, ereignis):
