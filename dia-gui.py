@@ -111,8 +111,12 @@ class DiaErkennung:
         # denn der Rahmen kann oben spiegeln, dann reicht der Ausschnitt trotz Dia bis zum Rand.
         dunkel, licht = np.percentile(g[::4, ::4], (2, 98))
         rand = dunkel < 0.25 * licht
-        self.da = breit and rand and klein[3:-3, 3:-3].std() > 0.05
-        self.weg = 0 if self.da else self.weg + 1
+        motiv = rand and klein[3:-3, 3:-3].std() > 0.05
+        self.da = breit and motiv
+        # Ein Hochkant-Dia lässt links und rechts viel Rahmen frei, ein halb eingeschobenes nicht
+        self.hochkant = bool(motiv and not breit and ausschnitt and ausschnitt[3] - ausschnitt[2] > 0.5 * g.shape[1]
+                             and ausschnitt[2] > 0.08 * g.shape[1] and ausschnitt[3] < 0.92 * g.shape[1])
+        self.weg = 0 if self.da or self.hochkant else self.weg + 1
         if self.weg >= 4:
             self.gescannt = None
         self.verlauf.append((jetzt, klein, hell))
@@ -130,15 +134,18 @@ class DiaErkennung:
 
     @property
     def lage(self):
-        """„leer“, „neu“ oder „gescannt“ (das zuletzt gescannte Dia liegt noch im Fenster)."""
+        """„leer“, „neu“, „hochkant“ oder „gescannt“ (das zuletzt gescannte Dia liegt noch da)."""
+        vorhanden = self.da or self.hochkant
         if self.gescannt is not None and (
-                not self.da or abs(self.gescannt - self.klein).mean() <= self.NEU):
+                not vorhanden or abs(self.gescannt - self.klein).mean() <= self.NEU):
             return "gescannt"
-        return "neu" if self.da else "leer"
+        if self.hochkant and self.ruhig:
+            return "hochkant"
+        return "neu" if vorhanden else "leer"
 
     @property
     def neues_dia(self):
-        return self.lage == "neu" and self.ruhig
+        return self.da and self.lage == "neu" and self.ruhig
 
 
 class Arbeiter(threading.Thread):
@@ -737,6 +744,9 @@ class Fenster(Gtk.ApplicationWindow):
                 "Danach „Scannen“ oder den Copy-Knopf drücken."))
         elif not serie:
             self.signal.setze("ruhe", "Bereit", "Dia einschieben, dann „Scannen“ oder den Copy-Knopf drücken.")
+        elif self.lage == "hochkant":
+            self.signal.setze("warten", "⟳  Hochkant-Dia: quer einlegen",
+                              "Sonst fehlt oben und unten etwas. „Scannen“ nimmt es trotzdem so auf.")
         elif self.lage == "leer":
             self.signal.setze("einlegen", "➜  Nächstes Dia einlegen", anzahl +
                               "Startet die Aufnahme nicht von selbst, „Scannen“ drücken.")
@@ -761,7 +771,10 @@ class Fenster(Gtk.ApplicationWindow):
     def ereignis(self, was, *daten):
         """Nachrichten des Arbeits-Threads, läuft im Fenster-Thread."""
         if was == "live":
-            bild, self.lage = daten
+            bild, lage = daten
+            if lage == "hochkant" != self.lage and self.werte["automatik"]:
+                self.ton.spiele("fehler")
+            self.lage = lage
             self.live_bild.setze(bild)
             self.aktualisiere_status()
         elif was == "verbunden":

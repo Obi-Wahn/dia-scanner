@@ -62,6 +62,8 @@ Ein großer farbiger Balken zeigt, was gerade zu tun ist:
 
 Dazu gibt es Töne: ein tiefer Ton, wenn die Aufnahme beginnt, und zwei helle, wenn das Dia gewechselt werden darf. Drei tiefe Töne melden, dass ein Bild nicht gespeichert werden konnte. Der Serien-Scan hält dann an. Mit dem Häkchen „Ton“ lassen sich die Töne abschalten.
 
+Hochkant-Dias am besten quer in den Halter legen und danach mit „Links“ oder „Rechts“ drehen, denn das Fenster des Scanners ist für hochkant eingelegte Dias zu niedrig. Der Serien-Scan weist darauf hin, ebenfalls mit drei tiefen Tönen, und nimmt ein hochkant liegendes Dia nicht von selbst auf. „Scannen“ geht trotzdem.
+
 Das Bild wird fertiggestellt, während das nächste Dia schon eingelegt wird. Sieht ein neues Dia dem vorigen sehr ähnlich, startet der Serien-Scan eventuell nicht von selbst. Dann „Scannen“ oder den Copy-Knopf drücken.
 
 ### Dateinamen
