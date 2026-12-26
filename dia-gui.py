@@ -106,16 +106,15 @@ class DiaErkennung:
         klein = g[:h, :b].reshape(16, h // 16, 20, b // 20).mean((1, 3))
         klein = klein / max(klein.mean(), 1e-3)
         self.klein = klein
-        breit = ausschnitt is not None and (ausschnitt[3] - ausschnitt[2]) > 0.7 * g.shape[1]
+        links, rechts = (n / g.shape[1] for n in ausschnitt[2:]) if ausschnitt else (0, 0)
         # Ohne Halter gibt es keinen dunklen Rahmen. Die Lage des Ausschnitts verrät das nicht,
         # denn der Rahmen kann oben spiegeln, dann reicht der Ausschnitt trotz Dia bis zum Rand.
         dunkel, licht = np.percentile(g[::4, ::4], (2, 98))
         rand = dunkel < 0.25 * licht
         motiv = rand and klein[3:-3, 3:-3].std() > 0.05
-        self.da = breit and motiv
         # Ein Hochkant-Dia lässt links und rechts viel Rahmen frei, ein halb eingeschobenes nicht
-        self.hochkant = bool(motiv and not breit and ausschnitt and ausschnitt[3] - ausschnitt[2] > 0.5 * g.shape[1]
-                             and ausschnitt[2] > 0.08 * g.shape[1] and ausschnitt[3] < 0.92 * g.shape[1])
+        self.hochkant = bool(motiv and 0.5 < rechts - links < 0.8 and links > 0.08 and rechts < 0.92)
+        self.da = bool(motiv and rechts - links > 0.7 and not self.hochkant)
         self.weg = 0 if self.da or self.hochkant else self.weg + 1
         if self.weg >= 4:
             self.gescannt = None
