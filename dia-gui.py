@@ -1127,7 +1127,7 @@ class Fenster(Gtk.ApplicationWindow):
             kinder[0].destroy()
         self.letzter = pfad
         # Im Serienbetrieb beim Live-Bild bleiben, sonst das Ergebnis zeigen
-        einzeln = not self.werte["automatik"]
+        einzeln = not self.optionen().automatik
         self.zeige_scan(k, wechseln=einzeln)
         if einzeln:
             self.zurueck, self.gezeigt_seit = True, time.monotonic()
