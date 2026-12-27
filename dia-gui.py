@@ -385,7 +385,6 @@ class Arbeiter(threading.Thread):
         if ausschnitt and not opt.ganz:
             o, u, l, r = ausschnitt
             ImageDraw.Draw(bild).rectangle((l + 2, o + 2, r - 3, u - 3), outline=(255, 170, 0), width=2)
-        bild = bild.resize((640, 480), Image.BILINEAR)      # 5:4-Vorschau entzerren
         self.melde("live", kern.ausrichten(bild, opt), self.erkennung.lage)
 
 
