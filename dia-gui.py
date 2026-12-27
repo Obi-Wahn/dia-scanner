@@ -53,18 +53,41 @@ BILD_STANDARD = dict(heller=0.0, gamma=1.45, saettigung=1.0, waerme=0.0)
 STANDARD = dict(BILD_STANDARD, drehen=0, spiegeln=False, ganz=False, bilder=4, automatik=False, ton=True,
                 eigener=False, ordner=SCANS, name="dia", aufgenommen="", format="jpg", qualitaet=95,
                 zurueck=True, ansehen=4)    # ansehen: Sekunden, die ein fertiger Scan mindestens zu sehen ist
+GRENZEN = dict(kern.GRENZEN, bilder=(1, 16), qualitaet=(60, 100), ansehen=(1, 60))
+AUSWAHL = dict(drehen=(0, 90, 180, 270), format=("jpg", "png", "tif"))
 VORSCHAU = kern.VORSCHAU
 
 
+def sauberer_name(text):
+    """Macht aus einer Eingabe einen brauchbaren Dateinamen."""
+    return re.sub(r'[/\\\0<>:"|?*]', "-", text).strip().lstrip(".") or STANDARD["name"]
+
+
+def brauchbar(name, wert):
+    """Ob ein gelesener Wert zu dieser Einstellung passt."""
+    if name not in STANDARD:
+        return False
+    art = type(STANDARD[name])
+    if type(wert) is not art and not (art is float and type(wert) is int):  # bool zählt nicht als Zahl
+        return False
+    if name in GRENZEN:
+        von, bis = GRENZEN[name]
+        return von <= wert <= bis       # NaN erfüllt keinen Vergleich
+    if name in AUSWAHL:
+        return wert in AUSWAHL[name]
+    return name != "ordner" or bool(wert.strip()) and "\0" not in wert
+
+
 def lade_einstellungen():
+    """Gemerkte Einstellungen; für alles Fehlende oder Unbrauchbare gilt der Standard."""
     werte = dict(STANDARD)
     try:
         with open(EINSTELLUNGEN, encoding="utf-8") as f:
             gelesen = json.load(f)
-        werte.update({k: v for k, v in gelesen.items()
-                      if k in STANDARD and isinstance(v, (type(STANDARD[k]), int, float))})
+        werte.update({k: v for k, v in gelesen.items() if brauchbar(k, v)})
     except (OSError, ValueError, AttributeError):
         pass
+    werte["name"] = sauberer_name(werte["name"])
     return werte
 
 
@@ -865,9 +888,9 @@ class Fenster(Gtk.ApplicationWindow):
 
     def baue_bildregler(self, g):
         self.regler = {}
-        for name, text, von, bis in (("heller", "Helligkeit", -2, 2), ("gamma", "Mitteltöne", 0.8, 2.6),
-                                     ("saettigung", "Farbe", 0, 2), ("waerme", "Wärme", -1, 1)):
-            r = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, von, bis, 0.05)
+        for name, text in (("heller", "Helligkeit"), ("gamma", "Mitteltöne"),
+                           ("saettigung", "Farbe"), ("waerme", "Wärme")):
+            r = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, *GRENZEN[name], 0.05)
             r.set_value(self.werte[name])
             r.set_value_pos(Gtk.PositionType.RIGHT)
             r.add_mark(BILD_STANDARD[name], Gtk.PositionType.BOTTOM, None)
@@ -1137,8 +1160,7 @@ class Fenster(Gtk.ApplicationWindow):
         self.arbeiter.befehl("neu:" + self.letzter)
 
     def name_geaendert(self, feld):
-        sauber = re.sub(r'[/\\\0<>:"|?*]', "-", feld.get_text()).strip().lstrip(".")
-        self.setze_wert("name", sauber or "dia")
+        self.setze_wert("name", sauberer_name(feld.get_text()))
 
     def datum_geaendert(self, feld):
         try:
@@ -1181,8 +1203,8 @@ class Fenster(Gtk.ApplicationWindow):
         c.connect("toggled", lambda s: self.setze_wert(name, s.get_active()))
         return c
 
-    def zahl(self, name, von, bis, tipp=None):
-        z = Gtk.SpinButton.new_with_range(von, bis, 1)
+    def zahl(self, name, tipp=None):
+        z = Gtk.SpinButton.new_with_range(*GRENZEN[name], 1)
         z.set_halign(Gtk.Align.END)
         z.set_value(self.werte[name])
         z.set_tooltip_text(tipp)
@@ -1198,7 +1220,7 @@ class Fenster(Gtk.ApplicationWindow):
         inhalt.set_spacing(16)
 
         g = self.gruppe(inhalt, "Nach einem einzelnen Scan")
-        ansehen = self.zahl("ansehen", 1, 60)
+        ansehen = self.zahl("ansehen")
         ansehen.set_sensitive(self.werte["zurueck"])
         zurueck = self.haken("zurueck", "Von selbst zum Live-Bild zurückkehren",
                              "Sobald das Dia herausgenommen oder gewechselt wurde")
@@ -1208,8 +1230,8 @@ class Fenster(Gtk.ApplicationWindow):
 
         g = self.gruppe(inhalt, "Qualität")
         self.zeile(g, "Aufnahmen je Belichtung", self.zahl(
-            "bilder", 1, 16, "Mehr Aufnahmen ergeben weniger Rauschen, dauern aber länger"))
-        qualitaet = self.zahl("qualitaet", 60, 100, "Gilt nur für das Format JPEG")
+            "bilder", "Mehr Aufnahmen ergeben weniger Rauschen, dauern aber länger"))
+        qualitaet = self.zahl("qualitaet", "Gilt nur für das Format JPEG")
         qualitaet.set_sensitive(self.werte["format"] == "jpg")
         self.zeile(g, "JPEG-Qualität", qualitaet)
 

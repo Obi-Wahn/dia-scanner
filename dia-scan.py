@@ -57,6 +57,8 @@ ZEILEN_VERHAELTNIS = 2.5        # so viel laenger belichtet eine Zeile bei volle
 
 EINSTELLUNGEN = [("white_balance_automatic", 0), ("white_balance_temperature", 6500),
                  ("saturation", SAETTIGUNG), ("auto_exposure", 3)]
+# Erlaubte Werte der Bildregler, fuer das Fenster, die gemerkten Einstellungen und das Terminal
+GRENZEN = dict(heller=(-2, 2), gamma=(0.8, 2.6), saettigung=(0, 2), waerme=(-1, 1))
 STANDARD = [("white_balance_automatic", 1), ("saturation", 5), ("auto_exposure", 3)]
 
 
@@ -1013,17 +1015,34 @@ def neuer_pfad(png):
     return pfad
 
 
+def bildwert(name):
+    """Liest eine Zahl fuer argparse und lehnt unbrauchbare Werte wie nan oder gamma 0 ab."""
+    von, bis = GRENZEN[name]
+
+    def lesen(text):
+        try:
+            wert = float(text)
+        except ValueError:
+            wert = None
+        if wert is None or not von <= wert <= bis:      # nan erfuellt keinen Vergleich
+            raise argparse.ArgumentTypeError(f"{text!r} geht nicht, erlaubt ist eine Zahl von {von} bis {bis}")
+        return wert
+    return lesen
+
+
 def main():
     p = argparse.ArgumentParser(description="Dias mit dem Rollei DF-S 50 SE scannen",
                                 add_help=False)
     p.add_argument("-h", "--hilfe", "--help", action="help", help="diese Hilfe anzeigen")
     p.add_argument("--kalibrieren", action="store_true", help="Lampe ohne Diahalter einmessen")
-    p.add_argument("--heller", type=float, default=0, metavar="EV",
+    p.add_argument("--heller", type=bildwert("heller"), default=0, metavar="EV",
                    help="Bild aufhellen, z. B. 0.5 (negativ: abdunkeln)")
-    p.add_argument("--gamma", type=float, default=1.45,
+    p.add_argument("--gamma", type=bildwert("gamma"), default=1.45,
                    help="Mitteltoene, groesser = heller, Standard 1.45")
-    p.add_argument("--saettigung", type=float, default=1, help="Farbsaettigung, 0 = schwarzweiss")
-    p.add_argument("--waerme", type=float, default=0, help="-1 (kuehler) bis 1 (waermer)")
+    p.add_argument("--saettigung", type=bildwert("saettigung"), default=1,
+                   help="Farbsaettigung, 0 = schwarzweiss")
+    p.add_argument("--waerme", type=bildwert("waerme"), default=0,
+                   help="-1 (kuehler) bis 1 (waermer)")
     p.add_argument("--drehen", type=int, choices=[90, 180, 270], help="im Uhrzeigersinn drehen")
     p.add_argument("--spiegeln", action="store_true", help="falls das Dia seitenverkehrt liegt")
     p.add_argument("--ganz", action="store_true", help="Diarahmen nicht abschneiden")

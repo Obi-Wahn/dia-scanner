@@ -141,9 +141,9 @@ Dia einlegen, Enter oder den Copy-Knopf am Scanner drücken, auf „gespeichert�
 | Option | Wirkung |
 | --- | --- |
 | `--kalibrieren` | Lampe ohne Diahalter einmessen |
-| `--heller EV` | Bild aufhellen, z. B. `0.5` (negativ: abdunkeln) |
-| `--gamma WERT` | Mitteltöne, größer bedeutet heller, Standard `1.45` |
-| `--saettigung WERT` | Farbsättigung, Standard `1`, `0` ergibt Schwarzweiß |
+| `--heller EV` | Bild aufhellen, z. B. `0.5` (negativ: abdunkeln), von `-2` bis `2` |
+| `--gamma WERT` | Mitteltöne, größer bedeutet heller, von `0.8` bis `2.6`, Standard `1.45` |
+| `--saettigung WERT` | Farbsättigung von `0` (Schwarzweiß) bis `2`, Standard `1` |
 | `--waerme WERT` | Farbstimmung von `-1` (kühler) bis `1` (wärmer) |
 | `--drehen 90\|180\|270` | im Uhrzeigersinn drehen |
 | `--spiegeln` | falls das Dia seitenverkehrt liegt |
