@@ -713,7 +713,53 @@ def finde_ausschnitt(gruen):
     links = len(h) - verlaengern(h[::-1], f[::-1], len(h) - links)
     a = oben, unten, links, rechts
     flaeche, seiten = format_von(a)
-    return tuple(v * k for v in a) if flaeche > 0.4 and 0.6 < seiten < 1.7 else None
+    if flaeche <= 0.4 or not 0.6 < seiten < 1.7:
+        return None
+    return ohne_spiegelung(gruen, tuple(v * k for v in a))
+
+
+def ohne_spiegelung(gruen, ausschnitt):
+    """Rueckt Kanten nach innen, an denen noch ein Streifen vom spiegelnden Diarahmen liegt.
+
+    Der Streifen ist viel dunkler als das Bild daneben und endet in einer geraden Linie.
+    Dunkle Motive enden nicht ueberall gleich weit vom Rand, sie bleiben unveraendert.
+    """
+    oben, unten, links, rechts = ausschnitt
+    g = gruen[oben:unten, links:rechts]
+    rand, breite = zuschnitt_rand(gruen.shape[1]), gruen.shape[1]
+    hell = 0.12 * np.percentile(g[::8, ::8], 98)
+    neu = []
+    for feld, abzug in ((g, oben_rand(rand)), (g[::-1], rand), (g.T, rand), (g.T[::-1], rand)):
+        tief, laenge = round(0.08 * breite), feld.shape[1] // 60
+        # Je Zeile neben der Kante 60 Abschnitte
+        profil = np.median(feld[:tief, :60 * laenge].reshape(tief, 60, laenge), axis=2)
+        innen = np.percentile(profil, 90, axis=0)       # auch wenn neben dem Rand nur etwas Himmel ist
+        gut = innen > hell
+        neu.append(0)
+        if gut.sum() < 15:
+            continue
+        ende = (profil[:, gut] > 0.4 * innen[gut]).argmax(0)       # hier beginnt das Bild
+        # Das Dia kann schief liegen: Abstand von einer Geraden statt vom Mittelwert
+        x = np.flatnonzero(gut) / 60
+        mitte = np.median(ende)
+        nah = np.abs(ende - mitte) < 0.012 * breite
+        if nah.mean() < 0.8 or mitte > 0.05 * breite:
+            continue
+        linie = np.polyval(np.polyfit(x[nah], ende[nah], 1), x)
+        if (np.abs(ende - linie) < 0.004 * breite).mean() > 0.75:
+            # `zuschneiden` nimmt danach noch den ueblichen Rand weg
+            mehr = round(linie.max() + 0.003 * breite) - abzug
+            neu[-1] = mehr if mehr > 0.005 * breite else 0
+    return oben + neu[0], unten - neu[1], links + neu[2], rechts - neu[3]
+
+
+def zuschnitt_rand(breite):
+    """Breite des unscharfen Rands am Diarahmen."""
+    return max(1, round(breite / 108))
+
+
+def oben_rand(rand):
+    return round(1.5 * rand)            # mehr, dort spiegelt die Rahmenkante
 
 
 def verbinden(lang, hell, kurz, kurz_hell, faktor=None):
@@ -768,9 +814,8 @@ def zuschneiden(feld, ausschnitt):
     if ausschnitt is None:
         return feld
     oben, unten, links, rechts = ausschnitt
-    rand = max(1, round(feld.shape[1] / 108))
-    # Oben mehr, dort spiegelt die Rahmenkante
-    return feld[oben + round(1.5 * rand):unten - rand, links + rand:rechts - rand]
+    rand = zuschnitt_rand(feld.shape[1])
+    return feld[oben + oben_rand(rand):unten - rand, links + rand:rechts - rand]
 
 
 def toene(rgb, opt, messfeld=None):
