@@ -71,10 +71,14 @@ def hinweis(text):
     print("  Hinweis:", text)
 
 
-def v4l2(geraet, *args):
+def pruefe_abbruch():
+    """Laeuft waehrend langer Aufnahmen immer wieder; die grafische Oberflaeche bricht sie hiermit ab."""
+
+
+def v4l2(geraet, *args, sekunden=90):
     try:
         p = subprocess.run(["v4l2-ctl", "-d", geraet, *args], capture_output=True,
-                           text=True, errors="replace", timeout=90)
+                           text=True, errors="replace", timeout=sekunden)
     except FileNotFoundError:
         raise ScanFehler("v4l2-ctl fehlt. Bitte das Paket v4l-utils installieren.")
     except subprocess.TimeoutExpired:
@@ -88,7 +92,7 @@ def regler_setzen(geraet, name, wert):
     if WINDOWS:
         dia_windows.regler_setzen(geraet, name, wert)
     else:
-        v4l2(geraet, f"--set-ctrl={name}={wert}")
+        v4l2(geraet, f"--set-ctrl={name}={wert}", sekunden=10)
 
 
 def finde_scanner():
@@ -233,6 +237,17 @@ class Belichtung:
         return False
 
 
+def warte_auf_bild(kamera, sekunden=20):
+    """Naechstes Bild. Wartet in kurzen Schritten, damit ein Abbruch sofort wirkt."""
+    ende = time.monotonic() + sekunden
+    while time.monotonic() < ende:
+        pruefe_abbruch()
+        feld = kamera.naechstes(0.1)
+        if feld is not None:
+            return feld
+    raise ScanFehler("Der Scanner liefert kein Bild. Bitte ab- und anstecken.")
+
+
 class Kamera:
     """Laufende Aufnahme, liefert ein Bild nach dem anderen als YUYV-Feld."""
 
@@ -258,11 +273,7 @@ class Kamera:
         feld, self.feld, self.voll = self.feld, np.empty(self.form, np.uint8), 0
         return feld
 
-    def bild(self):
-        feld = self.naechstes(20)
-        if feld is None:
-            raise ScanFehler("Der Scanner liefert kein Bild. Bitte ab- und anstecken.")
-        return feld
+    bild = warte_auf_bild
 
     def __enter__(self):
         return self
@@ -274,7 +285,8 @@ class Kamera:
 
 
 if WINDOWS:
-    Kamera = dia_windows.Kamera
+    class Kamera(dia_windows.Kamera):
+        bild = warte_auf_bild
 
 
 class Scanner:
@@ -286,7 +298,8 @@ class Scanner:
         self.zeit = 165             # zuletzt passende Belichtungszeit, bezogen auf VORSCHAU
         try:
             self._verbinden(geraet)
-        except BaseException:
+        except BaseException:           # auch beim Abbruch nichts verstellt oder offen lassen
+            zuruecksetzen(geraet)
             if WINDOWS:
                 dia_windows.schliessen(geraet)
             raise
@@ -303,9 +316,10 @@ class Scanner:
         except (OSError, ScanFehler):
             if WINDOWS:
                 raise
-        if self.sensor is None:
-            if sensor:
+        finally:
+            if sensor and self.sensor is None:
                 sensor.schliessen()
+        if self.sensor is None:
             if WINDOWS:             # die Ausweichloesung unten gibt es nur unter Linux
                 raise ScanFehler("Der Bildsensor antwortet nicht. Bitte den Scanner ab- und wieder anstecken.")
             hinweis("Der Bildsensor laesst sich nicht direkt einstellen, "
@@ -320,7 +334,7 @@ class Scanner:
         if self.sensor:
             try:
                 with Kamera(self.geraet, *VORSCHAU) as kamera:
-                    kamera.bild()
+                    kamera.bild(8)
                     self.sensor.verstaerken(*WERK)
                     self.sensor.automatik(True)
             except (OSError, ScanFehler):
@@ -441,6 +455,7 @@ def einregeln(geraet):
     v4l2(geraet, "--set-fmt-video=width=1280,height=1024,pixelformat=YUYV")
     vorher, stabil = None, 0
     for _ in range(12):
+        pruefe_abbruch()
         v4l2(geraet, "--stream-mmap", "--stream-count=15", "--stream-to=/dev/null")
         zahl = re.search(r"-?\d+\s*$", v4l2(geraet, "--get-ctrl=exposure_time_absolute"))
         wert = int(zahl.group()) if zahl else None

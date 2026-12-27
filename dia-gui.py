@@ -16,6 +16,7 @@ import json
 import os
 import queue
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -177,6 +178,7 @@ class Arbeiter(threading.Thread):
         self.fenster = fenster
         self.befehle = queue.Queue()
         self.ende = False
+        self.raeumt_auf = False         # Werkswerte wiederherstellen, das bricht nichts mehr ab
         self.erkennung = DiaErkennung()
         self.rohbild = None             # (pfad, normal, kurz, aufgenommen, rahmen) des letzten Scans
         self.rahmen = None              # von Hand gezogener Rahmen, wie zuletzt gesehen
@@ -186,6 +188,7 @@ class Arbeiter(threading.Thread):
         self.scannt = False             # geführter Ablauf gehört zu einer Aufnahme
         self.entwickler = None          # Thread, der den letzten Scan fertigstellt
         kern.hinweis = lambda text: self.melde("hinweis", text)
+        kern.pruefe_abbruch = self.pruefe_abbruch
 
     # ---- vom Fenster aufgerufen
     def befehl(self, name):
@@ -198,6 +201,10 @@ class Arbeiter(threading.Thread):
     # ---- im Arbeits-Thread
     def melde(self, was, *daten):
         GLib.idle_add(self.fenster.ereignis, was, *daten)
+
+    def pruefe_abbruch(self):
+        if self.ende and not self.raeumt_auf:
+            raise Abbruch
 
     def run(self):
         while not self.ende:
@@ -214,9 +221,14 @@ class Arbeiter(threading.Thread):
                 self.melde("getrennt", f"{type(e).__name__}: {e}")
                 self.pause(3)
             finally:
-                if scanner:
-                    scanner.schliessen()
+                self.raeumt_auf = True
+                try:
+                    if scanner:
+                        scanner.schliessen()
+                except Exception as e:  # sonst endet der Thread, und der Scanner bleibt unbenutzbar
+                    self.melde("hinweis", f"{type(e).__name__}: {e}")
                 self.entwickelt()
+                self.raeumt_auf = False
 
     def pause(self, sekunden):
         bis = time.monotonic() + sekunden
@@ -690,6 +702,8 @@ class Bildflaeche(Gtk.ScrolledWindow):
 
 
 class Fenster(Gtk.ApplicationWindow):
+    GEDULD = 30             # Sekunden, danach lässt sich das Fenster auch bei hängendem Scanner schließen
+
     def __init__(self, app):
         super().__init__(application=app, title="Dia-Scanner", default_width=1180, default_height=800)
         self.werte = lade_einstellungen()
@@ -705,6 +719,8 @@ class Fenster(Gtk.ApplicationWindow):
         self.lage = "leer"              # was im Fenster liegt, siehe DiaErkennung.lage
         self.anzahl = 0                 # Aufnahmen seit dem Start
         self.fehler = None              # letzter Scan ließ sich nicht speichern
+        self.schliesst_seit = None      # Fenster wartet nur noch auf den Arbeits-Thread
+        self.fehler_am_ende = None      # letzter Scan ließ sich beim Schließen nicht speichern
         self.ton = Ton(self)
         self.baue()
         self.arbeiter = Arbeiter(self)
@@ -984,6 +1000,10 @@ class Fenster(Gtk.ApplicationWindow):
 
     def ereignis(self, was, *daten):
         """Nachrichten des Arbeits-Threads, läuft im Fenster-Thread."""
+        if self.schliesst_seit is not None:
+            if was == "speicherfehler":
+                self.fehler_am_ende = daten[0]
+            return False
         if was == "live":
             bild, lage, *rahmen = daten
             if lage == "hochkant" != self.lage and self.optionen().automatik:
@@ -1215,14 +1235,33 @@ class Fenster(Gtk.ApplicationWindow):
         self.zeige_naechsten()
 
     def schliessen(self, *_):
+        """Schließt das Fenster erst, wenn der Arbeits-Thread fertig ist. True hält es offen."""
+        if self.schliesst_seit is not None:
+            return self.arbeiter.is_alive() and time.monotonic() - self.schliesst_seit < self.GEDULD
         try:
             with open(EINSTELLUNGEN, "w", encoding="utf-8") as f:
                 json.dump(self.werte, f, indent=2, ensure_ascii=False)
         except OSError:
             pass
-        self.hide()
+        self.schliesst_seit = time.monotonic()
+        self.setze_modus("ende", "Wird beendet …",
+                         "Der Scanner wird freigegeben, danach schließt sich das Fenster von selbst.")
         self.arbeiter.beenden()
-        self.arbeiter.join(12)          # Kamera freigeben und auf Standard zurückstellen
+        # Nachrangig, damit vorher alle Nachrichten des Arbeits-Threads ankommen
+        GLib.timeout_add(100, self.warte_auf_ende, priority=GLib.PRIORITY_LOW)
+        return True
+
+    def warte_auf_ende(self):
+        if self.arbeiter.is_alive():
+            if time.monotonic() - self.schliesst_seit >= self.GEDULD:
+                self.signal.setze("warten", "Das dauert ungewöhnlich lange",
+                                  "Bitte den Scanner abstecken. Hilft das nicht, das Fenster noch einmal schließen.")
+            return True
+        if self.fehler_am_ende:         # muss auffallen, das Dia ist womöglich schon heraus
+            self.signal.setze("aufnahme", "✖  Nicht gespeichert",
+                              self.fehler_am_ende + "\nZum Beenden das Fenster noch einmal schließen.")
+            return False
+        self.destroy()
         return False
 
 
@@ -1260,7 +1299,20 @@ def main():
     if WINDOWS:
         Gtk.Settings.get_default().set_property("gtk-font-name", "Segoe UI 9")
     app = Gtk.Application(application_id="de.diascanner.Gui")
-    app.connect("activate", lambda a: (a.get_active_window() or Fenster(a)).present())
+
+    def beenden():                      # Strg+C, Abmelden oder Terminal geschlossen
+        for fenster in app.get_windows():
+            fenster.close()
+        return True
+
+    def oeffnen(_):
+        if not app.get_windows():
+            Fenster(app)
+            for art in () if WINDOWS else (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, art, beenden)
+        app.get_windows()[0].present()
+
+    app.connect("activate", oeffnen)
     app.run(None)
 
 

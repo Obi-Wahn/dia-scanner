@@ -411,12 +411,6 @@ class Kamera:
         """Nächstes Bild oder None, wenn bis dahin keines fertig ist."""
         return self.empfaenger.warten(sekunden)
 
-    def bild(self):
-        feld = self.naechstes(20)
-        if feld is None:
-            raise ScanFehler("Der Scanner liefert kein Bild. Bitte ab- und anstecken.")
-        return feld
-
     def schliessen(self):
         if self.lauf:
             self.lauf.ruf(9)
