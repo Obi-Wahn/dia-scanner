@@ -51,6 +51,7 @@ WERK, DIREKT = (8, 9, 12), (23, 15, 8)
 # Zeigt links und rechts nur je 16 und oben 24 Punkte weniger als ein Scan. Bei 1280x1024 schneidet
 # der Scanner an beiden Seiten rund 96 ab, bei 640x480 rechts 32, und das Bild ist groeber.
 VORSCHAU = (1600, 1200)
+VORSCHAU_BEREICH = (16, 24, 2576, 1944)     # links, oben, rechts, unten im vollen Bild
 ZEILEN_VERHAELTNIS = 2.5        # so viel laenger belichtet eine Zeile bei voller Aufloesung
 
 EINSTELLUNGEN = [("white_balance_automatic", 0), ("white_balance_temperature", 6500),
@@ -820,6 +821,31 @@ def zuschneiden(feld, ausschnitt):
     return feld[oben + oben_rand(rand):unten - rand, links + rand:rechts - rand]
 
 
+def rahmen_von(ausschnitt, form):
+    """Was `zuschneiden` uebrig laesst, als Anteile am Bild: (links, oben, rechts, unten)."""
+    if ausschnitt is None:
+        return None
+    oben, unten, links, rechts = ausschnitt
+    hoehe, breite = form[:2]
+    rand = zuschnitt_rand(breite)
+    return ((links + rand) / breite, (oben + oben_rand(rand)) / hoehe,
+            (rechts - rand) / breite, (unten - rand) / hoehe)
+
+
+def rahmen_schneiden(feld, rahmen):
+    """Schneidet genau auf einen Rahmen (Anteile am Bild) zu."""
+    hoehe, breite = feld.shape[:2]
+    links, oben, rechts, unten = rahmen
+    return feld[round(oben * hoehe):round(unten * hoehe), round(links * breite):round(rechts * breite)]
+
+
+def rahmen_im_scan(rahmen):
+    """Rechnet einen Rahmen vom Live-Bild auf das volle Bild um, das ringsum etwas mehr zeigt."""
+    l, o, r, u = VORSCHAU_BEREICH
+    return ((l + rahmen[0] * (r - l)) / BREITE, (o + rahmen[1] * (u - o)) / HOEHE,
+            (l + rahmen[2] * (r - l)) / BREITE, (o + rahmen[3] * (u - o)) / HOEHE)
+
+
 def toene(rgb, opt, messfeld=None):
     """Schwarz- und Weisspunkt, Helligkeit, Mitteltoene und Farbe. Ergibt 8-Bit-RGB."""
     probe = (rgb if messfeld is None else messfeld)[::4, ::4]
@@ -846,10 +872,36 @@ def ausrichten(bild, opt):
     return bild
 
 
-def entwickeln(yuyv, licht, opt, kurz=None):
+def rahmen_ausrichten(rahmen, opt):
+    """Rechnet einen Rahmen so um, dass er auf das Ergebnis von `ausrichten` passt."""
+    links, oben, rechts, unten = rahmen
+    if opt.spiegeln:
+        links, rechts = 1 - rechts, 1 - links
+    for _ in range((opt.drehen or 0) // 90):
+        links, oben, rechts, unten = 1 - unten, links, 1 - oben, rechts
+    return links, oben, rechts, unten
+
+
+def rahmen_zurueckrechnen(rahmen, opt):
+    """Umkehrung von `rahmen_ausrichten`."""
+    links, oben, rechts, unten = rahmen
+    for _ in range((opt.drehen or 0) // 90):
+        links, oben, rechts, unten = oben, 1 - rechts, unten, 1 - links
+    if opt.spiegeln:
+        links, rechts = 1 - rechts, 1 - links
+    return links, oben, rechts, unten
+
+
+def entwickeln(yuyv, licht, opt, kurz=None, rahmen=None):
+    """Macht aus der Aufnahme das fertige Bild.
+
+    `rahmen` ist ein von Hand gewaehlter Ausschnitt (Anteile am Bild), sonst zaehlt der erkannte.
+    """
     rgb, ausschnitt, ueber = farben(yuyv, licht, kurz)
     if ueber > 0.05:
         hinweis("Blau ist stellenweise uebersteuert, helle Flaechen koennen Farbstiche haben.")
+    if rahmen:
+        return ausrichten(Image.fromarray(toene(rahmen_schneiden(rgb, rahmen), opt)), opt)
     if ausschnitt is None:
         hinweis("Diarahmen nicht sicher erkannt, Bild bleibt unbeschnitten.")
     elif ausschnitt[3] - ausschnitt[2] < 0.8 * rgb.shape[1]:
