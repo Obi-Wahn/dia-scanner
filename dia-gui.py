@@ -602,10 +602,6 @@ class Fenster(Gtk.ApplicationWindow):
         text = Gtk.Label(label="Serien-Scan (automatisch)",
                          tooltip_text="Scannt von selbst, sobald ein neues Dia ruhig im Fenster liegt")
         reihe.pack_end(text, False, False, 0)
-        ton = Gtk.CheckButton(label="Ton", active=self.werte["ton"], margin_end=12, tooltip_text=(
-            "Ein tiefer Ton: Aufnahme beginnt. Zwei helle Töne: Dia wechseln."))
-        ton.connect("toggled", lambda s: self.setze_wert("ton", s.get_active()))
-        reihe.pack_end(ton, False, False, 0)
 
         rolle = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER)
         rolle.set_size_request(-1, 135)
@@ -690,17 +686,7 @@ class Fenster(Gtk.ApplicationWindow):
         for kennung, text in (("jpg", "JPEG"), ("png", "PNG (verlustfrei)"), ("tif", "TIFF (verlustfrei)")):
             self.w_format.append(kennung, text)
         self.zeile(g, "Format", self.w_format)
-        self.w_qualitaet = Gtk.SpinButton.new_with_range(60, 100, 1)
-        self.w_qualitaet.set_value(self.werte["qualitaet"])
-        self.w_qualitaet.connect("value-changed", lambda s: self.setze_wert("qualitaet", s.get_value_as_int()))
-        self.zeile(g, "JPEG-Qualität", self.w_qualitaet)
-        self.w_format.connect("changed", lambda s: (self.setze_wert("format", s.get_active_id()),
-                                                    self.w_qualitaet.set_sensitive(s.get_active_id() == "jpg")))
-        bilder = Gtk.SpinButton.new_with_range(1, 16, 1)
-        bilder.set_value(self.werte["bilder"])
-        bilder.set_tooltip_text("Mehr Aufnahmen ergeben weniger Rauschen, dauern aber länger")
-        bilder.connect("value-changed", lambda s: self.setze_wert("bilder", s.get_value_as_int()))
-        self.zeile(g, "Aufnahmen", bilder)
+        self.w_format.connect("changed", lambda s: self.setze_wert("format", s.get_active_id()))
         self.l_naechster = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
         self.l_naechster.get_style_context().add_class("dim-label")
         g.pack_start(self.l_naechster, False, False, 0)
@@ -945,28 +931,47 @@ class Fenster(Gtk.ApplicationWindow):
         os.makedirs(self.werte["ordner"], exist_ok=True)
         self.oeffnen(self.werte["ordner"])
 
+    def haken(self, name, text, tipp=None):
+        c = Gtk.CheckButton(label=text, active=self.werte[name], tooltip_text=tipp)
+        c.connect("toggled", lambda s: self.setze_wert(name, s.get_active()))
+        return c
+
+    def zahl(self, name, von, bis, tipp=None):
+        z = Gtk.SpinButton.new_with_range(von, bis, 1)
+        z.set_halign(Gtk.Align.END)
+        z.set_value(self.werte[name])
+        z.set_tooltip_text(tipp)
+        z.connect("value-changed", lambda s: self.setze_wert(name, s.get_value_as_int()))
+        return z
+
     def einstellungen_oeffnen(self, *_):
         """Allgemeine Einstellungen; jede Änderung gilt sofort."""
         d = Gtk.Dialog(title="Einstellungen", transient_for=self, modal=True, resizable=False)
         d.add_button("Schließen", Gtk.ResponseType.CLOSE)
         inhalt = d.get_content_area()
         inhalt.set_property("margin", 14)
-        inhalt.set_spacing(10)
+        inhalt.set_spacing(16)
+
         g = self.gruppe(inhalt, "Nach einem einzelnen Scan")
-        g.set_spacing(8)
-        zurueck = Gtk.CheckButton(label="Von selbst zum Live-Bild zurückkehren", active=self.werte["zurueck"],
-                                  tooltip_text="Sobald das Dia herausgenommen oder gewechselt wurde")
+        ansehen = self.zahl("ansehen", 1, 60)
+        ansehen.set_sensitive(self.werte["zurueck"])
+        zurueck = self.haken("zurueck", "Von selbst zum Live-Bild zurückkehren",
+                             "Sobald das Dia herausgenommen oder gewechselt wurde")
+        zurueck.connect("toggled", lambda s: ansehen.set_sensitive(s.get_active()))
         g.pack_start(zurueck, False, False, 0)
-        reihe = Gtk.Box(spacing=8, sensitive=self.werte["zurueck"])
-        reihe.pack_start(Gtk.Label(label="Fertigen Scan mindestens zeigen"), False, False, 0)
-        ansehen = Gtk.SpinButton.new_with_range(1, 60, 1)
-        ansehen.set_value(self.werte["ansehen"])
-        ansehen.connect("value-changed", lambda s: self.setze_wert("ansehen", s.get_value_as_int()))
-        reihe.pack_start(ansehen, False, False, 0)
-        reihe.pack_start(Gtk.Label(label="Sekunden"), False, False, 0)
-        g.pack_start(reihe, False, False, 0)
-        zurueck.connect("toggled", lambda s: (self.setze_wert("zurueck", s.get_active()),
-                                              reihe.set_sensitive(s.get_active())))
+        self.zeile(g, "Scan mindestens zeigen (Sekunden)", ansehen)
+
+        g = self.gruppe(inhalt, "Qualität")
+        self.zeile(g, "Aufnahmen je Belichtung", self.zahl(
+            "bilder", 1, 16, "Mehr Aufnahmen ergeben weniger Rauschen, dauern aber länger"))
+        qualitaet = self.zahl("qualitaet", 60, 100, "Gilt nur für das Format JPEG")
+        qualitaet.set_sensitive(self.werte["format"] == "jpg")
+        self.zeile(g, "JPEG-Qualität", qualitaet)
+
+        g = self.gruppe(inhalt, "Ton")
+        g.pack_start(self.haken("ton", "Töne beim Scannen",
+                                "Ein tiefer Ton: Aufnahme beginnt. Zwei helle Töne: Dia wechseln."),
+                     False, False, 0)
         d.connect("response", lambda *_: d.destroy())
         d.show_all()
 

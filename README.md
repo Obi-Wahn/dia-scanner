@@ -61,6 +61,7 @@ Beim ersten Mal auf „Kalibrieren“ klicken und den Anweisungen folgen. Danach
 - Live-Bild mit Reglern für Helligkeit, Mitteltöne, Farbe und Wärme
 - Serien-Scan: scannt von selbst, sobald ein neues Dia ruhig im Fenster liegt
 - Speichern als JPEG, PNG oder TIFF, mit eigenem Ordner, Datum, Name und fortlaufender Nummer
+- Einstellungen für JPEG-Qualität, Aufnahmen je Belichtung, Töne und die Rückkehr zum Live-Bild
 - den letzten Scan mit geänderten Reglern neu speichern, ohne noch einmal zu scannen
 
 Unter „Fertiger Scan“ ist das gespeicherte Bild zu sehen, der Diarahmen ist schon abgeschnitten. Nach einem einzelnen Scan erscheint diese Ansicht von selbst. Sobald das Dia herausgenommen oder gewechselt wird, kehrt das Programm zum Live-Bild zurück, frühestens nach vier Sekunden. Unter „Einstellungen“ oben im Fenster lässt sich die Zeit ändern oder die Rückkehr abschalten. Ein Klick auf ein kleines Bild unten zeigt einen früheren Scan, der dann stehen bleibt:
@@ -80,7 +81,7 @@ Ein großer farbiger Balken zeigt, was gerade zu tun ist:
 | Rot | Aufnahme läuft, Dia nicht bewegen |
 | Grün | Beide Belichtungen sind fertig, Dia wechseln |
 
-Dazu gibt es Töne: ein tiefer Ton, wenn die Aufnahme beginnt, und zwei helle, wenn das Dia gewechselt werden darf. Drei tiefe Töne melden, dass ein Bild nicht gespeichert werden konnte. Der Serien-Scan hält dann an. Mit dem Häkchen „Ton“ lassen sich die Töne abschalten.
+Dazu gibt es Töne: ein tiefer Ton, wenn die Aufnahme beginnt, und zwei helle, wenn das Dia gewechselt werden darf. Drei tiefe Töne melden, dass ein Bild nicht gespeichert werden konnte. Der Serien-Scan hält dann an. Unter „Einstellungen“ lassen sich die Töne abschalten.
 
 Hochkant-Dias am besten quer in den Halter legen und danach mit „Links“ oder „Rechts“ drehen, denn das Fenster des Scanners ist für hochkant eingelegte Dias zu niedrig. Der Serien-Scan weist darauf hin, ebenfalls mit drei tiefen Tönen, und nimmt ein hochkant liegendes Dia nicht von selbst auf. „Scannen“ geht trotzdem.
 
