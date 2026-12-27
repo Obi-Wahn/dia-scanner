@@ -52,6 +52,7 @@ BILD_STANDARD = dict(heller=0.0, gamma=1.45, saettigung=1.0, waerme=0.0)
 STANDARD = dict(BILD_STANDARD, drehen=0, spiegeln=False, ganz=False, bilder=4, automatik=False, ton=True,
                 ordner=SCANS, name="dia", aufgenommen="", format="jpg", qualitaet=95)
 VORSCHAU = kern.VORSCHAU
+ANSEHEN = 4                         # Sekunden, die ein fertiger Scan mindestens zu sehen ist
 
 
 def lade_einstellungen():
@@ -519,6 +520,8 @@ class Fenster(Gtk.ApplicationWindow):
         self.scans = []                 # Pfade in der Reihenfolge des Filmstreifens
         self.letzter = None             # nur dieser lässt sich neu entwickeln
         self.gezeigt = None
+        self.zurueck = False            # Scan wurde von selbst gezeigt, danach wieder zum Live-Bild
+        self.gezeigt_seit = 0
         self.modus = "getrennt"
         self.lage = "leer"              # was im Fenster liegt, siehe DiaErkennung.lage
         self.anzahl = 0                 # Aufnahmen seit dem Start
@@ -540,6 +543,7 @@ class Fenster(Gtk.ApplicationWindow):
     def setze_wert(self, name, wert):
         self.werte[name] = wert
         self._stand = types.SimpleNamespace(**self.werte)
+        self.gezeigt_seit = time.monotonic()        # wer etwas einstellt, sieht den Scan noch an
         if name in ("ordner", "name", "format", "aufgenommen"):
             self.zeige_naechsten()
 
@@ -573,7 +577,7 @@ class Fenster(Gtk.ApplicationWindow):
         links.pack_start(self.signal, False, False, 0)
         links.pack_start(Gtk.StackSwitcher(stack=self.stapel, halign=Gtk.Align.CENTER), False, False, 0)
         links.pack_start(self.stapel, True, True, 0)
-        self.stapel.connect("notify::visible-child", lambda *_: self.aktualisiere_knoepfe())
+        self.stapel.connect("notify::visible-child", self.ansicht_gewechselt)
 
         self.meldung = Gtk.Label(xalign=0, wrap=True)
         self.meldung.get_style_context().add_class("dim-label")
@@ -752,6 +756,16 @@ class Fenster(Gtk.ApplicationWindow):
         else:
             self.signal.setze("warten", "Dia erkannt, ruhig liegen lassen", "Die Aufnahme startet gleich.")
 
+    def ansicht_gewechselt(self, *_):
+        self.zurueck = False
+        self.aktualisiere_knoepfe()
+
+    def zurueck_zum_live_bild(self):
+        """Nach einem einzelnen Scan, sobald das Dia herausgenommen oder gewechselt wurde."""
+        if (self.zurueck and self.modus == "bereit" and self.lage != "gescannt"
+                and time.monotonic() - self.gezeigt_seit >= ANSEHEN):
+            self.stapel.set_visible_child_name("live")
+
     def zeige_aufnahme(self):
         self.setze_modus("arbeit", "●  Aufnahme läuft", "Dia nicht bewegen, bis die Anzeige grün wird.",
                          "aufnahme")
@@ -776,6 +790,7 @@ class Fenster(Gtk.ApplicationWindow):
             self.lage = lage
             self.live_bild.setze(bild)
             self.aktualisiere_status()
+            self.zurueck_zum_live_bild()
         elif was == "verbunden":
             self.kopf.set_subtitle("Scanner verbunden")
             self.meldung.set_text("" if daten[0] else
@@ -828,6 +843,7 @@ class Fenster(Gtk.ApplicationWindow):
                     kind.get_child().get_children()[0].set_from_pixbuf(als_pixbuf(klein))
             if self.gezeigt == pfad:
                 self.scan_bild.setze(gross)
+                self.gezeigt_seit = time.monotonic()
         return False
 
     def neuer_scan(self, pfad, gross, klein):
@@ -838,7 +854,7 @@ class Fenster(Gtk.ApplicationWindow):
         k = Gtk.Button(relief=Gtk.ReliefStyle.NONE, tooltip_text=pfad)
         k.add(inhalt)
         k.pfad, k.gross = pfad, gross
-        k.connect("clicked", lambda b: self.zeige_scan(b, wechseln=True))
+        k.connect("clicked", self.scan_angeklickt)
         self.streifen.pack_start(k, False, False, 0)
         k.show_all()
         kinder = self.streifen.get_children()
@@ -846,7 +862,10 @@ class Fenster(Gtk.ApplicationWindow):
             kinder[0].destroy()
         self.letzter = pfad
         # Im Serienbetrieb beim Live-Bild bleiben, sonst das Ergebnis zeigen
-        self.zeige_scan(k, wechseln=not self.werte["automatik"])
+        einzeln = not self.werte["automatik"]
+        self.zeige_scan(k, wechseln=einzeln)
+        if einzeln:
+            self.zurueck, self.gezeigt_seit = True, time.monotonic()
         self.zeige_naechsten()
         if not self.meldung.get_text() or self.meldung.get_text().startswith("Gespeichert: "):
             self.meldung.set_text("Gespeichert: " + pfad)
@@ -856,6 +875,10 @@ class Fenster(Gtk.ApplicationWindow):
         a = self.rolle.get_hadjustment()
         a.set_value(a.get_upper())
         return False
+
+    def scan_angeklickt(self, k):
+        self.zeige_scan(k, wechseln=True)
+        self.zurueck = False            # selbst ausgesucht, also stehen lassen
 
     def zeige_scan(self, k, wechseln):
         self.gezeigt = k.pfad
