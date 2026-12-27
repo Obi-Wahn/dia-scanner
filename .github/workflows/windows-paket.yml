@@ -97,6 +97,17 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Änderungen seit der letzten Version sammeln
+        run: |
+          alt=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)
+          {
+              echo "**Änderungen${alt:+ seit ${alt#v}}**"
+              echo
+              git log --first-parent --merges --format=%b "${alt:+$alt..}HEAD" | sed '/^[[:space:]]*$/d; s/^/- /'
+              echo
+          } | tee "$RUNNER_TEMP/aenderungen.md"
       - uses: actions/download-artifact@v8
         with:
           name: Dia-Scanner-Windows
@@ -105,7 +116,13 @@ jobs:
         env:
           TAG: ${{ github.event.release.tag_name }}
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" Dia-Scanner-Windows.zip --clobber
+        run: |
+          gh release upload "$TAG" Dia-Scanner-Windows.zip --clobber
+          gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/bisher.md"
+          if ! grep -q '^\(\*\*\|#* *\)Änderungen' "$RUNNER_TEMP/bisher.md"; then
+              cat "$RUNNER_TEMP/aenderungen.md" "$RUNNER_TEMP/bisher.md" > "$RUNNER_TEMP/text.md"
+              gh release edit "$TAG" --notes-file "$RUNNER_TEMP/text.md"
+          fi
       - name: Release anlegen
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -113,7 +130,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           {
-              cat windows/Release.md
+              cat "$RUNNER_TEMP/aenderungen.md" windows/Release.md
               printf '\nSHA-256 der ZIP-Datei: `%s`\n' "$(sha256sum Dia-Scanner-Windows.zip | cut -d' ' -f1)"
           } > "$RUNNER_TEMP/text.md"
           gh release create "v$VERSION" Dia-Scanner-Windows.zip --target "$GITHUB_SHA" \
