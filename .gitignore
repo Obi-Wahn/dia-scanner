@@ -9,6 +9,7 @@ regler.*/
 belichtung.*/
 *.raw
 *.npz
+*.teil
 *.tar.gz
 *.zip
 *.[jJ][pP][gG]

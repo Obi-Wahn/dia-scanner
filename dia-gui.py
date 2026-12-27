@@ -1243,8 +1243,8 @@ class Fenster(Gtk.ApplicationWindow):
         if self.schliesst_seit is not None:
             return self.arbeiter.is_alive() and time.monotonic() - self.schliesst_seit < self.GEDULD
         try:
-            with open(EINSTELLUNGEN, "w", encoding="utf-8") as f:
-                json.dump(self.werte, f, indent=2, ensure_ascii=False)
+            with kern.ersetzen(EINSTELLUNGEN) as f:
+                f.write(json.dumps(self.werte, indent=2, ensure_ascii=False).encode())
         except OSError:
             pass
         self.schliesst_seit = time.monotonic()

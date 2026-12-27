@@ -79,6 +79,33 @@ def pruefe_abbruch():
     """Laeuft waehrend langer Aufnahmen immer wieder; die grafische Oberflaeche bricht sie hiermit ab."""
 
 
+@contextlib.contextmanager
+def ersetzen(pfad):
+    """Oeffnet eine Datei zum Schreiben, die erst am Ende an die Stelle von `pfad` tritt.
+
+    Geht dabei etwas schief, bleibt eine vorhandene Datei unveraendert.
+    """
+    ordner, name = os.path.split(pfad)
+    teil = os.path.join(ordner, f".{name}.teil")
+    try:
+        with open(teil, "w+b") as f:
+            yield f
+            f.flush()
+            os.fsync(f.fileno())
+        for versuch in range(10):
+            try:
+                os.replace(teil, pfad)
+                break
+            except PermissionError:     # unter Windows haelt z. B. ein Virenschutz sie kurz fest
+                if not WINDOWS or versuch == 9:
+                    raise
+                time.sleep(0.2)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(teil)
+        raise
+
+
 def v4l2(geraet, *args, sekunden=90):
     try:
         p = subprocess.run(["v4l2-ctl", "-d", geraet, *args], capture_output=True,
@@ -648,8 +675,9 @@ def kalibrieren(scanner, bedienung):
             rest = werte - basis @ k
             gut = np.abs(rest) < 2.5 * rest[gut].std() + 1e-3
         koeff.append(k)
-    np.savez(KALIBRIERUNG, koeff=np.array(koeff), mitte=mitte, verstaerkung=scanner.verstaerkung,
-             **({} if kennlinie is None else dict(kennlinie=kennlinie)))
+    with ersetzen(KALIBRIERUNG) as f:
+        np.savez(f, koeff=np.array(koeff), mitte=mitte, verstaerkung=scanner.verstaerkung,
+                 **({} if kennlinie is None else dict(kennlinie=kennlinie)))
     print("Lampenfarbe R:G:B = %.0f:%.0f:%.0f" % tuple(mitte))
     print("Kalibrierung gespeichert.")
 
@@ -957,8 +985,9 @@ def speichern(bild, pfad, qualitaet=95, aufgenommen=None):
     `aufgenommen` (datetime) wird als Aufnahmedatum in die Bilddaten geschrieben.
     """
     os.makedirs(os.path.dirname(pfad), exist_ok=True)
+    endung = os.path.splitext(pfad)[1].lower()
     art = {".jpg": dict(quality=qualitaet, subsampling=0),
-           ".tif": dict(compression="tiff_lzw")}.get(os.path.splitext(pfad)[1].lower(), {})
+           ".tif": dict(compression="tiff_lzw")}.get(endung, {})
     if aufgenommen and art.get("compression"):
         # Mit LZW kann Pillow keine EXIF-Daten in TIFF schreiben, XMP schon
         art["tiffinfo"] = {700: (
@@ -970,7 +999,8 @@ def speichern(bild, pfad, qualitaet=95, aufgenommen=None):
         exif[0x8769] = {0x9003: f"{aufgenommen:%Y:%m:%d %H:%M:%S}",                # aufgenommen
                         0x9004: f"{datetime.datetime.now():%Y:%m:%d %H:%M:%S}"}    # digitalisiert
         art["exif"] = exif
-    bild.save(pfad, dpi=(1800, 1800), **art)
+    with ersetzen(pfad) as f:
+        bild.save(f, Image.registered_extensions()[endung], dpi=(1800, 1800), **art)
     return pfad
 
 
