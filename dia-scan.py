@@ -48,8 +48,10 @@ VOLL = 246.0                                           # hoechster Wert der Kame
 # Verstaerkung am Bildsensor fuer Rot, Gruen, Blau (8 = einfach). Ab Werk ist Blau am
 # staerksten verstaerkt, obwohl die Lampe schon blau ist. DIREKT gleicht die Lampe aus.
 WERK, DIREKT = (8, 9, 12), (23, 15, 8)
-VORSCHAU = (1280, 1024)
-ZEILEN_VERHAELTNIS = 3.8        # so viel laenger belichtet eine Zeile bei voller Aufloesung
+# Zeigt links und rechts nur je 16 und oben 24 Punkte weniger als ein Scan. Bei 1280x1024 schneidet
+# der Scanner an beiden Seiten rund 96 ab, bei 640x480 rechts 32, und das Bild ist groeber.
+VORSCHAU = (1600, 1200)
+ZEILEN_VERHAELTNIS = 2.5        # so viel laenger belichtet eine Zeile bei voller Aufloesung
 
 EINSTELLUNGEN = [("white_balance_automatic", 0), ("white_balance_temperature", 6500),
                  ("saturation", SAETTIGUNG), ("auto_exposure", 3)]
@@ -280,7 +282,7 @@ class Scanner:
     def __init__(self, geraet):
         self.geraet = geraet
         self.sensor = None
-        self.zeit = 250             # zuletzt passende Belichtungszeit, bezogen auf VORSCHAU
+        self.zeit = 165             # zuletzt passende Belichtungszeit, bezogen auf VORSCHAU
         try:
             self._verbinden(geraet)
         except BaseException:
@@ -686,7 +688,7 @@ def finde_ausschnitt(gruen):
         return ende
 
     def format_von(a):
-        # Anteile am Bild, damit es auch bei der verzerrten 5:4-Vorschau stimmt
+        # Anteile am Bild, die Aufnahmen sind alle 4:3
         h, b = (a[1] - a[0]) * k / hoehe, (a[3] - a[2]) * k / breite
         return h * b, b / h * 4 / 3
 
