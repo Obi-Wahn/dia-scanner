@@ -11,6 +11,7 @@ Unter Windows nutzt dia-gui.py dieses Skript zusammen mit dia_windows.py, im Ter
 laeuft es nur unter Linux.
 """
 import argparse
+import contextlib
 import ctypes
 import datetime
 import glob
@@ -64,6 +65,9 @@ if WINDOWS:
 else:
     class ScanFehler(Exception):
         pass
+
+# Umschliesst alles, was ein Thread mit dem Scanner macht. Nur Windows braucht das.
+scanner_thread = dia_windows.com if WINDOWS else contextlib.nullcontext
 
 
 def hinweis(text):

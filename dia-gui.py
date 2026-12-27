@@ -207,6 +207,10 @@ class Arbeiter(threading.Thread):
             raise Abbruch
 
     def run(self):
+        with kern.scanner_thread():
+            self.arbeite()
+
+    def arbeite(self):
         while not self.ende:
             scanner = None
             try:
