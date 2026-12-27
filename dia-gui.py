@@ -50,7 +50,7 @@ SYMBOL = os.path.join(ORDNER, "dia-scanner.svg")
 STARTER = "dia-scanner"             # Name der .desktop-Datei, daran erkennt der Desktop das Fenster
 BILD_STANDARD = dict(heller=0.0, gamma=1.45, saettigung=1.0, waerme=0.0)
 STANDARD = dict(BILD_STANDARD, drehen=0, spiegeln=False, ganz=False, bilder=4, automatik=False, ton=True,
-                ordner=SCANS, name="dia", aufgenommen="", format="jpg", qualitaet=95,
+                eigener=False, ordner=SCANS, name="dia", aufgenommen="", format="jpg", qualitaet=95,
                 zurueck=True, ansehen=4)    # ansehen: Sekunden, die ein fertiger Scan mindestens zu sehen ist
 VORSCHAU = kern.VORSCHAU
 
@@ -178,7 +178,11 @@ class Arbeiter(threading.Thread):
         self.befehle = queue.Queue()
         self.ende = False
         self.erkennung = DiaErkennung()
-        self.rohbild = None             # (pfad, normal, kurz, aufgenommen) des letzten Scans
+        self.rohbild = None             # (pfad, normal, kurz, aufgenommen, rahmen) des letzten Scans
+        self.rahmen = None              # von Hand gezogener Rahmen, wie zuletzt gesehen
+        self.rahmen_dia = None          # das Dia, zu dem er gehört
+        self.anders_seit = None         # seit wann ein anderes Dia zu sehen ist
+        self.verworfen = None
         self.scannt = False             # geführter Ablauf gehört zu einer Aufnahme
         self.entwickler = None          # Thread, der den letzten Scan fertigstellt
         kern.hinweis = lambda text: self.melde("hinweis", text)
@@ -275,6 +279,8 @@ class Arbeiter(threading.Thread):
 
     def scan(self, eingeregelt, doppelt=False):
         opt = self.fenster.optionen()
+        if self.anders_seit is not None and time.monotonic() - self.anders_seit > 0.5:
+            self.rahmen_verwerfen()     # Dia gerade erst gewechselt
         gesehen = getattr(self.erkennung, "klein", None)
         self.scannt = True
         self.melde("aufnahme")
@@ -288,8 +294,9 @@ class Arbeiter(threading.Thread):
         self.erkennung.gescannt, self.erkennung.weg = gesehen, 0
         self.melde("aufgenommen")
         self.entwickelt()
+        opt = self.fenster.optionen()
         self.entwickler = threading.Thread(target=self.fertigstellen, daemon=True, args=(
-            normal, kurz, self.licht, self.fenster.optionen()))
+            normal, kurz, self.licht, opt, self.eigener_rahmen(opt)))
         self.entwickler.start()
 
     def entwickelt(self):
@@ -298,10 +305,10 @@ class Arbeiter(threading.Thread):
             self.entwickler.join()
             self.entwickler = None
 
-    def fertigstellen(self, normal, kurz, licht, opt):
+    def fertigstellen(self, normal, kurz, licht, opt, rahmen):
         """Entwickelt und speichert eine Aufnahme, läuft in einem eigenen Thread."""
         try:
-            bild = kern.entwickeln(normal, licht, opt, kurz)
+            bild = kern.entwickeln(normal, licht, opt, kurz, rahmen and kern.rahmen_im_scan(rahmen))
             aufgenommen = None
             try:
                 datum = kern.lies_datum(str(opt.aufgenommen))
@@ -309,7 +316,7 @@ class Arbeiter(threading.Thread):
             except ValueError:
                 self.melde("hinweis", "Das Aufnahmedatum ist nicht lesbar, der Name enthält das heutige Datum.")
             pfad = naechster_pfad(opt.ordner, dateiname(opt), opt.format)
-            self.rohbild = (pfad, normal, kurz, aufgenommen)
+            self.rohbild = (pfad, normal, kurz, aufgenommen, rahmen)
             self.sichern(bild, pfad, opt)
             self.melde("gescannt", pfad, self.vorschaubild(bild, 1400), self.vorschaubild(bild, 150))
         except Exception as e:          # muss auffallen, das Dia ist womöglich schon heraus
@@ -326,11 +333,36 @@ class Arbeiter(threading.Thread):
         self.entwickelt()
         if not self.rohbild or self.rohbild[0] != pfad:
             return
-        _, normal, kurz, _ = self.rohbild
+        _, normal, kurz, aufgenommen, rahmen = self.rohbild
         opt = self.fenster.optionen()
-        bild = kern.entwickeln(normal, self.licht, opt, kurz)
+        if not opt.eigener:
+            rahmen = None
+        elif self.erkennung.lage == "gescannt":     # Dia liegt noch da, der Rahmen gehört dazu
+            rahmen = self.eigener_rahmen(opt)
+        self.rohbild = (pfad, normal, kurz, aufgenommen, rahmen)
+        bild = kern.entwickeln(normal, self.licht, opt, kurz, rahmen and kern.rahmen_im_scan(rahmen))
         self.sichern(bild, pfad, opt)
         self.melde("ersetzt", pfad, self.vorschaubild(bild, 1400), self.vorschaubild(bild, 150))
+
+    def eigener_rahmen(self, opt):
+        return None if opt.rahmen is self.verworfen else opt.rahmen
+
+    def rahmen_verwerfen(self):
+        self.anders_seit = None
+        self.verworfen = self.rahmen
+        self.melde("rahmen_weg", self.rahmen)
+
+    def pruefe_rahmen(self, opt, jetzt):
+        """Ein von Hand gezogener Rahmen gilt, bis ein anderes Dia zu sehen ist."""
+        klein = self.erkennung.klein
+        if opt.rahmen is not self.rahmen or opt.zieht or self.eigener_rahmen(opt) is None:
+            self.rahmen, self.rahmen_dia, self.anders_seit = opt.rahmen, klein, None
+        elif abs(klein - self.rahmen_dia).mean() <= DiaErkennung.NEU:
+            self.anders_seit = None
+        elif self.anders_seit is None:
+            self.anders_seit = jetzt
+        elif jetzt - self.anders_seit > 2:
+            self.rahmen_verwerfen()
 
     @staticmethod
     def vorschaubild(bild, groesse):
@@ -382,6 +414,12 @@ class Arbeiter(threading.Thread):
         opt = self.fenster.optionen()
         rgb, ausschnitt, _ = kern.farben(klein, self.licht_klein)
         self.erkennung.bild(rgb, ausschnitt, float(klein[..., 0].mean()), jetzt)
+        self.pruefe_rahmen(opt, jetzt)
+        if opt.eigener:                 # den Rahmen zeichnet dann das Fenster
+            rahmen = self.eigener_rahmen(opt) or kern.rahmen_von(ausschnitt, rgb.shape)
+            bild = Image.fromarray(kern.toene(rgb, opt, rahmen and kern.rahmen_schneiden(rgb, rahmen)))
+            self.melde("live", kern.ausrichten(bild, opt), self.erkennung.lage, rahmen, opt)
+            return
         bild = Image.fromarray(kern.toene(rgb, opt, kern.zuschneiden(rgb, ausschnitt)))
         if ausschnitt and not opt.ganz:
             o, u, l, r = ausschnitt
@@ -471,7 +509,16 @@ class Bildflaeche(Gtk.ScrolledWindow):
 
     Bewusst ohne eigenes Zeichnen, denn das bräuchte zusätzlich python3-gi-cairo. Das
     Rollfenster (ohne Leisten) sorgt nur dafür, dass das Bild die Fenstergröße nicht vorgibt.
+
+    Ein mit `setze` übergebener Rahmen lässt sich mit der Maus ziehen, solange `ziehbar`
+    gesetzt ist. `gezogen` wird dann mit (rahmen, fertig) aufgerufen. Fehlt der Rahmen,
+    zieht man einen neuen auf.
     """
+    FARBE = 0xFFAA00FF
+    NAH = 14                    # Bildschirmpunkte, in denen eine Kante greifbar ist
+    KLEINSTER = 0.05
+    ZEIGER = {"l": "w-resize", "r": "e-resize", "o": "n-resize", "u": "s-resize", "lo": "nw-resize",
+              "ro": "ne-resize", "lu": "sw-resize", "ru": "se-resize", "m": "move", "neu": "crosshair"}
 
     def __init__(self, text):
         super().__init__(hscrollbar_policy=Gtk.PolicyType.EXTERNAL,
@@ -485,11 +532,32 @@ class Bildflaeche(Gtk.ScrolledWindow):
         self.stapel = Gtk.Stack()
         self.stapel.add(self.text)
         self.stapel.add(self.anzeige)
-        self.add(self.stapel)
+        self.rahmen = None              # wie angezeigt, also gedreht und gespiegelt
+        self.lage = None                # Drehung und Spiegelung des gezeigten Bildes
+        self.ziehbar = False
+        self.gezogen = lambda rahmen, fertig: None
+        self.griff = None               # beim Ziehen: (Kanten, x, y, Rahmen am Anfang)
+        self.bewegt = False
+        self.zeiger = None
+        self.maus = Gtk.EventBox()
+        self.maus.add_events(Gdk.EventMask.POINTER_MOTION_MASK | Gdk.EventMask.BUTTON_PRESS_MASK
+                             | Gdk.EventMask.BUTTON_RELEASE_MASK)
+        self.maus.connect("button-press-event", self.maus_gedrueckt)
+        self.maus.connect("motion-notify-event", self.maus_bewegt)
+        self.maus.connect("button-release-event", self.maus_losgelassen)
+        self.maus.add(self.stapel)
+        self.add(self.maus)
         self.connect("size-allocate", self.groesse_geaendert)
 
-    def setze(self, bild, text=None):
+    def setze(self, bild, text=None, rahmen=None, lage=None, ziehbar=False):
         self.pixbuf = als_pixbuf(bild) if bild is not None else None
+        gedreht = self.lage and lage and (self.lage.drehen, self.lage.spiegeln) != (lage.drehen, lage.spiegeln)
+        if self.griff is None or not ziehbar or gedreht:        # sonst zieht die Maus gerade daran
+            self.maus_losgelassen()
+            self.rahmen = rahmen and kern.rahmen_ausrichten(rahmen, lage)
+            self.lage, self.ziehbar = lage, ziehbar
+            if not ziehbar:
+                self.zeige_zeiger(None)
         if text:
             self.text.set_text(text)
         self.masse = None
@@ -507,16 +575,127 @@ class Bildflaeche(Gtk.ScrolledWindow):
         masse = max(1, int(b * f)), max(1, int(h * f))
         if masse != self.masse:
             self.masse = masse
-            self.anzeige.set_from_pixbuf(self.pixbuf.scale_simple(*masse, GdkPixbuf.InterpType.BILINEAR))
+            self.skaliert = self.pixbuf.scale_simple(*masse, GdkPixbuf.InterpType.BILINEAR)
+            self.zeichne()
             self.stapel.set_visible_child(self.anzeige)
         return False
+
+    def zeichne(self):
+        bild = self.skaliert
+        if self.rahmen:
+            bild = bild.copy()
+            b, h = self.masse
+            l, o, r, u = self.in_punkten()
+
+            def balken(x1, y1, x2, y2):
+                x1, y1, x2, y2 = max(x1, 0), max(y1, 0), min(x2, b), min(y2, h)
+                if x2 > x1 and y2 > y1:
+                    bild.new_subpixbuf(x1, y1, x2 - x1, y2 - y1).fill(self.FARBE)
+
+            for x in (l - 2, r):
+                balken(x, o - 2, x + 2, u + 2)
+            for y in (o - 2, u):
+                balken(l - 2, y, r + 2, y + 2)
+            if self.ziehbar:            # Anfasser an Ecken und Kanten
+                for x in (l, (l + r) // 2, r):
+                    for y in (o, (o + u) // 2, u):
+                        if (x, y) != ((l + r) // 2, (o + u) // 2):
+                            balken(x - 5, y - 5, x + 5, y + 5)
+        self.anzeige.set_from_pixbuf(bild)
+
+    # ---- Rahmen mit der Maus ziehen
+    def in_punkten(self):
+        b, h = self.masse
+        l, o, r, u = self.rahmen
+        return round(l * b), round(o * h), round(r * b), round(u * h)
+
+    def eigener_rahmen(self):
+        """Rahmen bezogen auf das Bild des Sensors, also ohne Drehung und Spiegelung."""
+        return self.rahmen and kern.rahmen_zurueckrechnen(self.rahmen, self.lage)
+
+    def ort(self, ereignis):
+        """Mausposition in Bildpunkten der Anzeige. Das Bild sitzt mittig in der Fläche."""
+        return (ereignis.x - (self.maus.get_allocated_width() - self.masse[0]) / 2,
+                ereignis.y - (self.maus.get_allocated_height() - self.masse[1]) / 2)
+
+    def kanten_bei(self, x, y):
+        if not self.ziehbar or self.pixbuf is None or self.masse is None:
+            return None
+        if self.rahmen is None:
+            return "neu" if 0 <= x <= self.masse[0] and 0 <= y <= self.masse[1] else None
+        l, o, r, u = self.in_punkten()
+        n = self.NAH
+        if not (l - n <= x <= r + n and o - n <= y <= u + n):
+            return None
+        return (("l" if abs(x - l) <= n else "r" if abs(x - r) <= n else "")
+                + ("o" if abs(y - o) <= n else "u" if abs(y - u) <= n else "")) or "m"
+
+    def maus_gedrueckt(self, _, ereignis):
+        if ereignis.button != 1 or ereignis.type != Gdk.EventType.BUTTON_PRESS or self.masse is None:
+            return False
+        x, y = self.ort(ereignis)
+        kanten = self.kanten_bei(x, y)
+        if kanten:
+            self.griff = kanten, x, y, self.rahmen
+            self.bewegt = False
+        return bool(kanten)
+
+    def maus_bewegt(self, _, ereignis):
+        if self.masse is None:
+            return False
+        x, y = self.ort(ereignis)
+        if self.griff is None:
+            self.zeige_zeiger(self.kanten_bei(x, y))
+            return False
+        kanten, x0, y0, anfang = self.griff
+        b, h = self.masse
+        dx, dy, k = (x - x0) / b, (y - y0) / h, self.KLEINSTER
+        if kanten == "neu":
+            l, r = sorted(min(max(v / b, 0), 1) for v in (x0, x))
+            o, u = sorted(min(max(v / h, 0), 1) for v in (y0, y))
+            if r - l < k or u - o < k:
+                return True
+        else:
+            l, o, r, u = anfang
+            if kanten == "m":
+                dx, dy = min(max(dx, -l), 1 - r), min(max(dy, -o), 1 - u)
+                l, o, r, u = l + dx, o + dy, r + dx, u + dy
+            if "l" in kanten:
+                l = min(max(l + dx, 0), r - k)
+            if "r" in kanten:
+                r = max(min(r + dx, 1), l + k)
+            if "o" in kanten:
+                o = min(max(o + dy, 0), u - k)
+            if "u" in kanten:
+                u = max(min(u + dy, 1), o + k)
+        self.rahmen = l, o, r, u
+        self.bewegt = True
+        self.zeichne()
+        self.gezogen(self.eigener_rahmen(), False)
+        return True
+
+    def maus_losgelassen(self, *_):
+        if self.griff is None:
+            return False
+        self.griff = None
+        if self.bewegt:
+            self.gezogen(self.eigener_rahmen(), True)
+        return True
+
+    def zeige_zeiger(self, kanten):
+        if kanten != self.zeiger:
+            self.zeiger = kanten
+            self.maus.get_window().set_cursor(
+                Gdk.Cursor.new_from_name(self.get_display(), self.ZEIGER[kanten]) if kanten else None)
 
 
 class Fenster(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Dia-Scanner", default_width=1180, default_height=800)
         self.werte = lade_einstellungen()
-        self._stand = types.SimpleNamespace(**self.werte)
+        self.rahmen = None              # von Hand gezogen, sonst None; wird nicht gemerkt
+        self.zieht = False
+        self.neuer_stand()
         self.scans = []                 # Pfade in der Reihenfolge des Filmstreifens
         self.letzter = None             # nur dieser lässt sich neu entwickeln
         self.gezeigt = None
@@ -540,9 +719,20 @@ class Fenster(Gtk.ApplicationWindow):
         """Momentaufnahme der Einstellungen; darf aus dem Arbeits-Thread gelesen werden."""
         return self._stand
 
+    def neuer_stand(self):
+        stand = types.SimpleNamespace(**self.werte, rahmen=self.rahmen, zieht=self.zieht)
+        if stand.eigener:               # hier zählt der Rahmen, und ausgelöst wird von Hand
+            stand.ganz = stand.automatik = False
+        self._stand = stand
+
+    def setze_rahmen(self, rahmen, fertig=True):
+        self.rahmen, self.zieht = rahmen if self.werte["eigener"] else None, not fertig
+        self.neuer_stand()
+        self.aktualisiere_knoepfe()
+
     def setze_wert(self, name, wert):
         self.werte[name] = wert
-        self._stand = types.SimpleNamespace(**self.werte)
+        self.neuer_stand()
         self.gezeigt_seit = time.monotonic()        # wer etwas einstellt, sieht den Scan noch an
         if name in ("ordner", "name", "format", "aufgenommen"):
             self.zeige_naechsten()
@@ -569,6 +759,7 @@ class Fenster(Gtk.ApplicationWindow):
         quer.pack_start(links, True, True, 0)
 
         self.live_bild = Bildflaeche("Suche den Scanner …")
+        self.live_bild.gezogen = self.setze_rahmen
         self.scan_bild = Bildflaeche("Noch kein Scan")
         self.stapel = Gtk.Stack()
         self.stapel.add_titled(self.live_bild, "live", "Live-Bild")
@@ -576,7 +767,17 @@ class Fenster(Gtk.ApplicationWindow):
         self.signal = Signal()
         self.signal.setze("ruhe", "Einen Moment …", "Suche den Scanner.")
         links.pack_start(self.signal, False, False, 0)
-        links.pack_start(Gtk.StackSwitcher(stack=self.stapel, halign=Gtk.Align.CENTER), False, False, 0)
+        kopfzeile = Gtk.Box(spacing=8)
+        kopfzeile.pack_start(Gtk.StackSwitcher(stack=self.stapel), False, False, 0)
+        eigener = Gtk.CheckButton(label="Ausschnitt selbst bestimmen", active=self.werte["eigener"], tooltip_text=(
+            "Den gelben Rahmen im Live-Bild mit der Maus ziehen. Er gilt, bis du das Dia wechselst."))
+        eigener.connect("toggled", self.eigener_geschaltet)
+        kopfzeile.pack_end(eigener, False, False, 0)
+        self.k_automatisch = self.knopf("Rahmen zurücksetzen", lambda *_: self.setze_rahmen(None),
+                                        "Wieder den automatisch erkannten Rahmen nehmen")
+        self.k_automatisch.set_no_show_all(True)
+        kopfzeile.pack_end(self.k_automatisch, False, False, 0)
+        links.pack_start(kopfzeile, False, False, 0)
         links.pack_start(self.stapel, True, True, 0)
         self.stapel.connect("notify::visible-child", self.ansicht_gewechselt)
 
@@ -667,6 +868,14 @@ class Fenster(Gtk.ApplicationWindow):
             c = Gtk.CheckButton(label=text, active=self.werte[name] != umkehren)
             c.connect("toggled", lambda s, n=name, u=umkehren: self.setze_wert(n, s.get_active() != u))
             g.pack_start(c, False, False, 0)
+        self.w_abschneiden = c
+
+    def eigener_geschaltet(self, schalter):
+        self.setze_wert("eigener", schalter.get_active())
+        self.setze_rahmen(None)
+        if schalter.get_active():
+            self.stapel.set_visible_child_name("live")
+        self.aktualisiere_status()
 
     def baue_speichern(self, g):
         self.w_ordner = Gtk.Button()
@@ -724,7 +933,7 @@ class Fenster(Gtk.ApplicationWindow):
     def aktualisiere_status(self):
         if self.modus != "bereit":
             return
-        serie = self.werte["automatik"]
+        serie = self.optionen().automatik
         anzahl = f"{self.anzahl} {'Dia' if self.anzahl == 1 else 'Dias'} aufgenommen. " if self.anzahl else ""
         if self.fehler:
             self.signal.setze("aufnahme", "✖  Nicht gespeichert", self.fehler)
@@ -732,6 +941,9 @@ class Fenster(Gtk.ApplicationWindow):
             self.signal.setze("fertig", "✔  Fertig, Dia wechseln", anzahl + (
                 "Startet das nächste Dia nicht von selbst, „Scannen“ drücken." if serie else
                 "Danach „Scannen“ oder den Copy-Knopf drücken."))
+        elif self.werte["eigener"]:
+            self.signal.setze("ruhe", "Bereit", "Dia einschieben, gelben Rahmen ziehen, dann „Scannen“ drücken." + (
+                " Der Serien-Scan startet dabei nicht von selbst." if self.werte["automatik"] else ""))
         elif not serie:
             self.signal.setze("ruhe", "Bereit", "Dia einschieben, dann „Scannen“ oder den Copy-Knopf drücken.")
         elif self.lage == "hochkant":
@@ -764,6 +976,8 @@ class Fenster(Gtk.ApplicationWindow):
         for k in (self.k_hell, self.k_kalibrieren):
             k.set_sensitive(bereit)
         self.k_abbrechen.set_visible(schritt)
+        self.k_automatisch.set_visible(self.rahmen is not None)
+        self.w_abschneiden.set_sensitive(not self.werte["eigener"])
         self.k_neu.set_sensitive(bereit and self.gezeigt is not None and self.gezeigt == self.letzter)
         for k in (self.k_oeffnen, self.k_loeschen):
             k.set_sensitive(self.gezeigt is not None)
@@ -771,11 +985,15 @@ class Fenster(Gtk.ApplicationWindow):
     def ereignis(self, was, *daten):
         """Nachrichten des Arbeits-Threads, läuft im Fenster-Thread."""
         if was == "live":
-            bild, lage = daten
-            if lage == "hochkant" != self.lage and self.werte["automatik"]:
+            bild, lage, *rahmen = daten
+            if lage == "hochkant" != self.lage and self.optionen().automatik:
                 self.ton.spiele("fehler")
             self.lage = lage
-            self.live_bild.setze(bild)
+            if rahmen and self.werte["eigener"]:
+                self.live_bild.setze(bild, rahmen=self.rahmen or rahmen[0], lage=rahmen[1],
+                                     ziehbar=self.modus == "bereit")
+            else:
+                self.live_bild.setze(bild)
             self.aktualisiere_status()
             self.zurueck_zum_live_bild()
         elif was == "verbunden":
@@ -819,6 +1037,9 @@ class Fenster(Gtk.ApplicationWindow):
             self.setze_modus("schritt", "Bitte jetzt:", daten[0], "einlegen")
         elif was == "hinweis":
             self.meldung.set_text(daten[0])
+        elif was == "rahmen_weg":
+            if self.rahmen is daten[0]:
+                self.setze_rahmen(None)
         elif was == "gescannt":
             self.neuer_scan(*daten)
         elif was == "ersetzt":

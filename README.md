@@ -68,6 +68,12 @@ Unter „Fertiger Scan“ ist das gespeicherte Bild zu sehen, der Diarahmen ist 
 
 ![Programmfenster mit einem fertigen, zugeschnittenen Scan](bilder/fertiger-scan.png)
 
+### Ausschnitt selbst bestimmen
+
+Normalerweise erkennt das Programm den Diarahmen und schneidet ihn ab. Mit dem Häkchen „Ausschnitt selbst bestimmen“ über dem Live-Bild lässt sich der gelbe Rahmen mit der Maus an Ecken und Kanten ziehen oder als Ganzes verschieben. Gespeichert wird, was im Rahmen liegt. Wer nichts zieht, bekommt den automatisch erkannten Ausschnitt.
+
+Der gezogene Rahmen gilt, bis ein anderes Dia zu sehen ist, oder bis „Rahmen zurücksetzen“ gedrückt wird. Solange das Dia nach dem Scan noch im Fenster liegt, lässt sich der Rahmen im Live-Bild ändern und mit „Mit aktuellen Reglern neu speichern“ auf den letzten Scan anwenden. Der Serien-Scan startet in diesem Modus nicht von selbst, damit Zeit zum Ziehen bleibt.
+
 ### Anzeige beim Scannen
 
 Ein großer farbiger Balken zeigt, was gerade zu tun ist:
