@@ -97,6 +97,23 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Änderungen seit der letzten Version sammeln
+        env:
+          NEU: ${{ github.event.release.tag_name || format('v{0}', inputs.version) }}
+        run: |
+          alt=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)
+          seite=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY
+          {
+              printf '\n## Alle Änderungen\n\n'
+              # Zusammengeführte Pull Requests: Titel aus dem Text, Nummer aus der Betreffzeile
+              git log --first-parent --merges --reverse --format='%b%x09%s' "${alt:+$alt..}HEAD" |
+                  sed -nE "s|^(.+)\tMerge pull request #([0-9]+) .*|- \1 in [#\2]($seite/pull/\2)|p"
+              if [ -n "$alt" ]; then
+                  printf '\n**Volle Änderungsliste:** [%s...%s](%s)\n' "$alt" "$NEU" "$seite/compare/$alt...$NEU"
+              fi
+          } | tee "$RUNNER_TEMP/aenderungen.md"
       - uses: actions/download-artifact@v8
         with:
           name: Dia-Scanner-Windows
@@ -105,7 +122,13 @@ jobs:
         env:
           TAG: ${{ github.event.release.tag_name }}
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" Dia-Scanner-Windows.zip --clobber
+        run: |
+          gh release upload "$TAG" Dia-Scanner-Windows.zip --clobber
+          gh release view "$TAG" --json body --jq .body > "$RUNNER_TEMP/bisher.md"
+          if ! grep -q 'Alle Änderungen' "$RUNNER_TEMP/bisher.md"; then
+              cat "$RUNNER_TEMP/bisher.md" "$RUNNER_TEMP/aenderungen.md" > "$RUNNER_TEMP/text.md"
+              gh release edit "$TAG" --notes-file "$RUNNER_TEMP/text.md"
+          fi
       - name: Release anlegen
         if: github.event_name == 'workflow_dispatch'
         env:
@@ -113,8 +136,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           {
-              cat windows/Release.md
+              cat windows/Release.md "$RUNNER_TEMP/aenderungen.md"
               printf '\nSHA-256 der ZIP-Datei: `%s`\n' "$(sha256sum Dia-Scanner-Windows.zip | cut -d' ' -f1)"
           } > "$RUNNER_TEMP/text.md"
           gh release create "v$VERSION" Dia-Scanner-Windows.zip --target "$GITHUB_SHA" \
-              --title "Dia-Scanner $VERSION" --notes-file "$RUNNER_TEMP/text.md"
+              --title "v$VERSION" --notes-file "$RUNNER_TEMP/text.md"
