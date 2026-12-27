@@ -3,12 +3,15 @@ scans/
 kalibrierung.npz
 # Gemerkte Einstellungen, enthalten persönliche Pfade
 dia-gui.json
+# Fehlerprotokoll, enthält Ordner- und Dateinamen
+dia-scanner.log*
 .aufnahme-*/
 messung.*/
 regler.*/
 belichtung.*/
 *.raw
 *.npz
+*.teil
 *.tar.gz
 *.zip
 *.[jJ][pP][gG]

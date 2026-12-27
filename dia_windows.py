@@ -1,14 +1,16 @@
 """Zugriff auf den Rollei DF-S 50 SE unter Windows, wird von dia-scan.py benutzt.
 
 Spricht über DirectShow mit dem Kameratreiber, den Windows mitbringt, ohne Zusatzpakete
-außer numpy. Alle Aufrufe müssen aus demselben Thread kommen.
+außer numpy. Alle Aufrufe müssen aus demselben Thread kommen, innerhalb von `with com():`.
 """
+import contextlib
 import ctypes
 import os
 import sys
 import threading
 import time
 import uuid
+import weakref
 from ctypes import POINTER, byref, c_int, c_long, c_longlong, c_ulong, c_void_p, wintypes
 
 import numpy as np
@@ -100,9 +102,11 @@ def _pruefe(hr, was):
 
 class Com:
     """Zeiger auf ein COM-Objekt. Methoden werden über ihre Nummer in der Tabelle aufgerufen."""
+    alle = weakref.WeakSet()            # für com(), das am Ende alles freigibt
 
     def __init__(self, zeiger=None):
         self.zeiger = c_void_p(zeiger)
+        self.alle.add(self)
 
     def __bool__(self):
         return bool(self.zeiger.value)
@@ -133,15 +137,31 @@ def _erzeuge(klasse, art):
     return neu
 
 
-def _com_start():
-    ole32.CoInitializeEx(None, 0)       # mehrfach ist harmlos
+@contextlib.contextmanager
+def com():
+    """Meldet den aktuellen Thread bei COM an und am Ende wieder ab, auch nach einem Fehler.
+
+    Umschließt die ganze Arbeit des Threads. Vor dem Abmelden wird jedes noch gehaltene
+    COM-Objekt freigegeben, denn danach wäre das ein Zugriff auf entladene Bausteine.
+    """
+    # S_OK und S_FALSE (war schon angemeldet) verlangen beide eine Abmeldung. Bei einem Fehler
+    # gibt es nichts abzumelden: Mit RPC_E_CHANGED_MODE ist COM trotzdem benutzbar, sonst
+    # meldet es der erste Zugriff auf den Scanner.
+    angemeldet = ole32.CoInitializeEx(None, 0) >= 0
+    try:
+        yield
+    finally:
+        _offen.clear()
+        for objekt in list(Com.alle):
+            objekt.frei()
+        if angemeldet:
+            ole32.CoUninitialize()
 
 
 # ---- Gerät
 
 def _geraete():
     """Alle Kameras als (Gerätepfad, Moniker)."""
-    _com_start()
     liste, reihe = _erzeuge(SYSTEM_DEVICE_ENUM, I_CREATE_DEV_ENUM), Com()
     if liste.ruf(3, c_void_p, byref(VIDEO_EINGABE), c_void_p, byref(reihe.zeiger), c_ulong, 0) != 0:
         return                          # gar keine Kamera angeschlossen
@@ -410,12 +430,6 @@ class Kamera:
     def naechstes(self, sekunden):
         """Nächstes Bild oder None, wenn bis dahin keines fertig ist."""
         return self.empfaenger.warten(sekunden)
-
-    def bild(self):
-        feld = self.naechstes(20)
-        if feld is None:
-            raise ScanFehler("Der Scanner liefert kein Bild. Bitte ab- und anstecken.")
-        return feld
 
     def schliessen(self):
         if self.lauf:

@@ -11,9 +11,10 @@ Start
 Danach ein Dia einschieben und "Scannen", die Leertaste oder den Copy-Knopf
 drücken. Der Serien-Scan nimmt jedes neue Dia von selbst auf.
 
-Die Bilder liegen im Ordner "Dia-Scans" unter "Bilder". Einstellungen und
-Kalibrierung liegen in %LOCALAPPDATA%\Dia-Scanner und bleiben erhalten, wenn
-der Programmordner durch eine neue Version ersetzt wird.
+Die Bilder liegen im Ordner "Dia-Scans" unter "Bilder". Einstellungen,
+Kalibrierung und das Fehlerprotokoll dia-scanner.log liegen in
+%LOCALAPPDATA%\Dia-Scanner und bleiben erhalten, wenn der Programmordner
+durch eine neue Version ersetzt wird.
 
 Installiert wird nichts. Zum Entfernen beide Ordner löschen.
 Das Programm arbeitet nur auf diesem PC und sendet nichts ins Internet.

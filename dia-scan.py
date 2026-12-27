@@ -11,15 +11,19 @@ Unter Windows nutzt dia-gui.py dieses Skript zusammen mit dia_windows.py, im Ter
 laeuft es nur unter Linux.
 """
 import argparse
+import contextlib
 import ctypes
 import datetime
 import glob
+import logging
+import logging.handlers
 import os
 import re
 import select
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 import numpy as np
@@ -34,6 +38,7 @@ else:
 ORDNER = os.path.dirname(os.path.abspath(__file__))
 DATEN = dia_windows.datenordner() if WINDOWS else ORDNER     # Kalibrierung und Einstellungen
 KALIBRIERUNG = os.path.join(DATEN, "kalibrierung.npz")
+PROTOKOLL = os.path.join(DATEN, "dia-scanner.log")
 BREITE, HOEHE = 2592, 1944
 
 # Aus Messbildern dieses Scanners bestimmt. Die Kamera skaliert die Farbanteile mit
@@ -56,6 +61,8 @@ ZEILEN_VERHAELTNIS = 2.5        # so viel laenger belichtet eine Zeile bei volle
 
 EINSTELLUNGEN = [("white_balance_automatic", 0), ("white_balance_temperature", 6500),
                  ("saturation", SAETTIGUNG), ("auto_exposure", 3)]
+# Erlaubte Werte der Bildregler, fuer das Fenster, die gemerkten Einstellungen und das Terminal
+GRENZEN = dict(heller=(-2, 2), gamma=(0.8, 2.6), saettigung=(0, 2), waerme=(-1, 1))
 STANDARD = [("white_balance_automatic", 1), ("saturation", 5), ("auto_exposure", 3)]
 
 
@@ -65,16 +72,88 @@ else:
     class ScanFehler(Exception):
         pass
 
+log = logging.getLogger("dia-scanner")
+
+
+class NurNeues(logging.Filter):
+    """Laesst dieselbe Meldung hoechstens einmal je Stunde durch, etwa beim Warten auf den Scanner."""
+
+    def __init__(self):
+        super().__init__()
+        self.zuletzt = {}
+
+    def filter(self, eintrag):
+        text = eintrag.getMessage() + repr(eintrag.exc_info and eintrag.exc_info[1])
+        jetzt = time.monotonic()
+        if jetzt - self.zuletzt.get(text, -3600) < 3600:
+            return False
+        self.zuletzt[text] = jetzt
+        return True
+
+
+def protokoll_starten():
+    """Schreibt Fehler in PROTOKOLL. Ist das nicht moeglich, laeuft das Programm ohne weiter."""
+    logging.raiseExceptions = False
+    datei = logging.handlers.RotatingFileHandler(PROTOKOLL, maxBytes=500_000, backupCount=1,
+                                                 encoding="utf-8", errors="replace", delay=True)
+    datei.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    datei.addFilter(NurNeues())
+    log.addHandler(datei)
+    log.propagate = False
+
+    def unerwartet(art, fehler, spur):
+        if issubclass(art, Exception):
+            log.error("Unerwarteter Fehler", exc_info=(art, fehler, spur))
+        sys.__excepthook__(art, fehler, spur)
+
+    sys.excepthook = unerwartet
+    threading.excepthook = lambda e: unerwartet(e.exc_type, e.exc_value, e.exc_traceback)
+
+
+# Umschliesst alles, was ein Thread mit dem Scanner macht. Nur Windows braucht das.
+scanner_thread = dia_windows.com if WINDOWS else contextlib.nullcontext
+
 
 def hinweis(text):
     """Meldung an den Benutzer; die grafische Oberflaeche ersetzt diese Funktion."""
     print("  Hinweis:", text)
 
 
-def v4l2(geraet, *args):
+def pruefe_abbruch():
+    """Laeuft waehrend langer Aufnahmen immer wieder; die grafische Oberflaeche bricht sie hiermit ab."""
+
+
+@contextlib.contextmanager
+def ersetzen(pfad):
+    """Oeffnet eine Datei zum Schreiben, die erst am Ende an die Stelle von `pfad` tritt.
+
+    Geht dabei etwas schief, bleibt eine vorhandene Datei unveraendert.
+    """
+    ordner, name = os.path.split(pfad)
+    teil = os.path.join(ordner, f".{name}.teil")
+    try:
+        with open(teil, "w+b") as f:
+            yield f
+            f.flush()
+            os.fsync(f.fileno())
+        for versuch in range(10):
+            try:
+                os.replace(teil, pfad)
+                break
+            except PermissionError:     # unter Windows haelt z. B. ein Virenschutz sie kurz fest
+                if not WINDOWS or versuch == 9:
+                    raise
+                time.sleep(0.2)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(teil)
+        raise
+
+
+def v4l2(geraet, *args, sekunden=90):
     try:
         p = subprocess.run(["v4l2-ctl", "-d", geraet, *args], capture_output=True,
-                           text=True, errors="replace", timeout=90)
+                           text=True, errors="replace", timeout=sekunden)
     except FileNotFoundError:
         raise ScanFehler("v4l2-ctl fehlt. Bitte das Paket v4l-utils installieren.")
     except subprocess.TimeoutExpired:
@@ -88,7 +167,7 @@ def regler_setzen(geraet, name, wert):
     if WINDOWS:
         dia_windows.regler_setzen(geraet, name, wert)
     else:
-        v4l2(geraet, f"--set-ctrl={name}={wert}")
+        v4l2(geraet, f"--set-ctrl={name}={wert}", sekunden=10)
 
 
 def finde_scanner():
@@ -98,7 +177,7 @@ def finde_scanner():
     for pfad in pfade:
         info = subprocess.run(["udevadm", "info", "-q", "property", pfad],
                               capture_output=True, text=True).stdout
-        if "ID_VENDOR_ID=0ac8" in info.splitlines():
+        if {"ID_VENDOR_ID=0ac8", "ID_MODEL_ID=3370"} <= set(info.splitlines()):
             return pfad
     raise ScanFehler("Scanner nicht gefunden. Ist er eingesteckt?")
 
@@ -233,6 +312,17 @@ class Belichtung:
         return False
 
 
+def warte_auf_bild(kamera, sekunden=20):
+    """Naechstes Bild. Wartet in kurzen Schritten, damit ein Abbruch sofort wirkt."""
+    ende = time.monotonic() + sekunden
+    while time.monotonic() < ende:
+        pruefe_abbruch()
+        feld = kamera.naechstes(0.1)
+        if feld is not None:
+            return feld
+    raise ScanFehler("Der Scanner liefert kein Bild. Bitte ab- und anstecken.")
+
+
 class Kamera:
     """Laufende Aufnahme, liefert ein Bild nach dem anderen als YUYV-Feld."""
 
@@ -258,11 +348,7 @@ class Kamera:
         feld, self.feld, self.voll = self.feld, np.empty(self.form, np.uint8), 0
         return feld
 
-    def bild(self):
-        feld = self.naechstes(20)
-        if feld is None:
-            raise ScanFehler("Der Scanner liefert kein Bild. Bitte ab- und anstecken.")
-        return feld
+    bild = warte_auf_bild
 
     def __enter__(self):
         return self
@@ -274,7 +360,8 @@ class Kamera:
 
 
 if WINDOWS:
-    Kamera = dia_windows.Kamera
+    class Kamera(dia_windows.Kamera):
+        bild = warte_auf_bild
 
 
 class Scanner:
@@ -286,7 +373,8 @@ class Scanner:
         self.zeit = 165             # zuletzt passende Belichtungszeit, bezogen auf VORSCHAU
         try:
             self._verbinden(geraet)
-        except BaseException:
+        except BaseException:           # auch beim Abbruch nichts verstellt oder offen lassen
+            zuruecksetzen(geraet)
             if WINDOWS:
                 dia_windows.schliessen(geraet)
             raise
@@ -300,12 +388,14 @@ class Scanner:
                 kamera.bild()
                 if sensor.passt():
                     self.sensor = sensor
-        except (OSError, ScanFehler):
+        except (OSError, ScanFehler) as e:
             if WINDOWS:
                 raise
-        if self.sensor is None:
-            if sensor:
+            log.warning("Bildsensor nicht direkt einstellbar: %s", e)
+        finally:
+            if sensor and self.sensor is None:
                 sensor.schliessen()
+        if self.sensor is None:
             if WINDOWS:             # die Ausweichloesung unten gibt es nur unter Linux
                 raise ScanFehler("Der Bildsensor antwortet nicht. Bitte den Scanner ab- und wieder anstecken.")
             hinweis("Der Bildsensor laesst sich nicht direkt einstellen, "
@@ -320,11 +410,11 @@ class Scanner:
         if self.sensor:
             try:
                 with Kamera(self.geraet, *VORSCHAU) as kamera:
-                    kamera.bild()
+                    kamera.bild(8)
                     self.sensor.verstaerken(*WERK)
                     self.sensor.automatik(True)
-            except (OSError, ScanFehler):
-                pass
+            except (OSError, ScanFehler) as e:
+                log.warning("Werkswerte nicht wiederhergestellt: %s", e)
             self.sensor.schliessen()
             self.sensor = None
         zuruecksetzen(self.geraet)
@@ -441,6 +531,7 @@ def einregeln(geraet):
     v4l2(geraet, "--set-fmt-video=width=1280,height=1024,pixelformat=YUYV")
     vorher, stabil = None, 0
     for _ in range(12):
+        pruefe_abbruch()
         v4l2(geraet, "--stream-mmap", "--stream-count=15", "--stream-to=/dev/null")
         zahl = re.search(r"-?\d+\s*$", v4l2(geraet, "--get-ctrl=exposure_time_absolute"))
         wert = int(zahl.group()) if zahl else None
@@ -629,8 +720,9 @@ def kalibrieren(scanner, bedienung):
             rest = werte - basis @ k
             gut = np.abs(rest) < 2.5 * rest[gut].std() + 1e-3
         koeff.append(k)
-    np.savez(KALIBRIERUNG, koeff=np.array(koeff), mitte=mitte, verstaerkung=scanner.verstaerkung,
-             **({} if kennlinie is None else dict(kennlinie=kennlinie)))
+    with ersetzen(KALIBRIERUNG) as f:
+        np.savez(f, koeff=np.array(koeff), mitte=mitte, verstaerkung=scanner.verstaerkung,
+                 **({} if kennlinie is None else dict(kennlinie=kennlinie)))
     print("Lampenfarbe R:G:B = %.0f:%.0f:%.0f" % tuple(mitte))
     print("Kalibrierung gespeichert.")
 
@@ -938,8 +1030,9 @@ def speichern(bild, pfad, qualitaet=95, aufgenommen=None):
     `aufgenommen` (datetime) wird als Aufnahmedatum in die Bilddaten geschrieben.
     """
     os.makedirs(os.path.dirname(pfad), exist_ok=True)
+    endung = os.path.splitext(pfad)[1].lower()
     art = {".jpg": dict(quality=qualitaet, subsampling=0),
-           ".tif": dict(compression="tiff_lzw")}.get(os.path.splitext(pfad)[1].lower(), {})
+           ".tif": dict(compression="tiff_lzw")}.get(endung, {})
     if aufgenommen and art.get("compression"):
         # Mit LZW kann Pillow keine EXIF-Daten in TIFF schreiben, XMP schon
         art["tiffinfo"] = {700: (
@@ -951,7 +1044,8 @@ def speichern(bild, pfad, qualitaet=95, aufgenommen=None):
         exif[0x8769] = {0x9003: f"{aufgenommen:%Y:%m:%d %H:%M:%S}",                # aufgenommen
                         0x9004: f"{datetime.datetime.now():%Y:%m:%d %H:%M:%S}"}    # digitalisiert
         art["exif"] = exif
-    bild.save(pfad, dpi=(1800, 1800), **art)
+    with ersetzen(pfad) as f:
+        bild.save(f, Image.registered_extensions()[endung], dpi=(1800, 1800), **art)
     return pfad
 
 
@@ -964,17 +1058,34 @@ def neuer_pfad(png):
     return pfad
 
 
+def bildwert(name):
+    """Liest eine Zahl fuer argparse und lehnt unbrauchbare Werte wie nan oder gamma 0 ab."""
+    von, bis = GRENZEN[name]
+
+    def lesen(text):
+        try:
+            wert = float(text)
+        except ValueError:
+            wert = None
+        if wert is None or not von <= wert <= bis:      # nan erfuellt keinen Vergleich
+            raise argparse.ArgumentTypeError(f"{text!r} geht nicht, erlaubt ist eine Zahl von {von} bis {bis}")
+        return wert
+    return lesen
+
+
 def main():
     p = argparse.ArgumentParser(description="Dias mit dem Rollei DF-S 50 SE scannen",
                                 add_help=False)
     p.add_argument("-h", "--hilfe", "--help", action="help", help="diese Hilfe anzeigen")
     p.add_argument("--kalibrieren", action="store_true", help="Lampe ohne Diahalter einmessen")
-    p.add_argument("--heller", type=float, default=0, metavar="EV",
+    p.add_argument("--heller", type=bildwert("heller"), default=0, metavar="EV",
                    help="Bild aufhellen, z. B. 0.5 (negativ: abdunkeln)")
-    p.add_argument("--gamma", type=float, default=1.45,
+    p.add_argument("--gamma", type=bildwert("gamma"), default=1.45,
                    help="Mitteltoene, groesser = heller, Standard 1.45")
-    p.add_argument("--saettigung", type=float, default=1, help="Farbsaettigung, 0 = schwarzweiss")
-    p.add_argument("--waerme", type=float, default=0, help="-1 (kuehler) bis 1 (waermer)")
+    p.add_argument("--saettigung", type=bildwert("saettigung"), default=1,
+                   help="Farbsaettigung, 0 = schwarzweiss")
+    p.add_argument("--waerme", type=bildwert("waerme"), default=0,
+                   help="-1 (kuehler) bis 1 (waermer)")
     p.add_argument("--drehen", type=int, choices=[90, 180, 270], help="im Uhrzeigersinn drehen")
     p.add_argument("--spiegeln", action="store_true", help="falls das Dia seitenverkehrt liegt")
     p.add_argument("--ganz", action="store_true", help="Diarahmen nicht abschneiden")
@@ -1016,6 +1127,7 @@ def main():
 
 
 if __name__ == "__main__":
+    protokoll_starten()
     try:
         main()
     except ScanFehler as e:

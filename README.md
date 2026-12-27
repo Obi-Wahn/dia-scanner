@@ -141,9 +141,9 @@ Dia einlegen, Enter oder den Copy-Knopf am Scanner drücken, auf „gespeichert�
 | Option | Wirkung |
 | --- | --- |
 | `--kalibrieren` | Lampe ohne Diahalter einmessen |
-| `--heller EV` | Bild aufhellen, z. B. `0.5` (negativ: abdunkeln) |
-| `--gamma WERT` | Mitteltöne, größer bedeutet heller, Standard `1.45` |
-| `--saettigung WERT` | Farbsättigung, Standard `1`, `0` ergibt Schwarzweiß |
+| `--heller EV` | Bild aufhellen, z. B. `0.5` (negativ: abdunkeln), von `-2` bis `2` |
+| `--gamma WERT` | Mitteltöne, größer bedeutet heller, von `0.8` bis `2.6`, Standard `1.45` |
+| `--saettigung WERT` | Farbsättigung von `0` (Schwarzweiß) bis `2`, Standard `1` |
 | `--waerme WERT` | Farbstimmung von `-1` (kühler) bis `1` (wärmer) |
 | `--drehen 90\|180\|270` | im Uhrzeigersinn drehen |
 | `--spiegeln` | falls das Dia seitenverkehrt liegt |
@@ -176,9 +176,13 @@ Diese Skripte werden zum Scannen nicht gebraucht. Sie dienen dazu, Farbkorrektur
 - `dia-belichtung.sh` sucht einen Weg, den Scanner kürzer belichten zu lassen als die Automatik.
 - `dia-knopf.py` prüft, ob der Copy-Knopf unter Linux ankommt (mit `sudo` starten).
 
+## Fehlersuche
+
+Unerwartete Fehler und Verbindungsprobleme stehen mit Uhrzeit in `dia-scanner.log`, unter Linux im Programmordner, unter Windows in `%LOCALAPPDATA%\Dia-Scanner`. Die Datei bleibt auf dem Rechner und wird nicht größer als etwa ein halbes Megabyte, danach beginnt eine neue, und eine ältere bleibt erhalten. Sie kann Ordner- und Dateinamen enthalten, vor dem Weitergeben also kurz durchsehen.
+
 ## Datenschutz
 
-Die Skripte arbeiten nur lokal und legen ihre Dateien im eigenen Ordner ab (unter Windows in den oben genannten Ordnern), außer du wählst in der Oberfläche einen anderen oder legst die Desktop-Verknüpfung an. Scans, Messdaten, Kalibrierung und gemerkte Einstellungen sind in `.gitignore` ausgeschlossen und landen nicht versehentlich im Repository.
+Die Skripte arbeiten nur lokal und legen ihre Dateien im eigenen Ordner ab (unter Windows in den oben genannten Ordnern), außer du wählst in der Oberfläche einen anderen oder legst die Desktop-Verknüpfung an. Scans, Messdaten, Kalibrierung, Fehlerprotokoll und gemerkte Einstellungen sind in `.gitignore` ausgeschlossen und landen nicht versehentlich im Repository.
 
 ## Lizenz
 
