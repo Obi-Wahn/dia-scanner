@@ -189,7 +189,9 @@ class Sensor:
     fluechtig: Nach dem Anstecken gelten wieder die Werkswerte.
     """
     GUID = bytes.fromhex("5dc717a91941da11ae0e000d56ac7b4c")
-    ABFRAGE, SETZEN, HOLEN = 0xC0107521, 0x01, 0x81     # UVCIOC_CTRL_QUERY, SET_CUR, GET_CUR
+    ANFRAGE = struct.Struct("BBBxHxxP")                 # uvc_xu_control_query
+    ABFRAGE = 0xC0007521 | ANFRAGE.size << 16           # UVCIOC_CTRL_QUERY, mit 32 Bit kleiner
+    SETZEN, HOLEN = 0x01, 0x81                          # SET_CUR, GET_CUR
     REGISTER = 4                # Chip-Register. 5 waere der dauerhafte Speicher: nie benutzen!
     AUTOMATIK = 0xB04F          # 4 = aus, 7 = an
     ZEIT, GRUEN1, BLAU, ROT, GRUEN2 = 0x09, 0x2B, 0x2C, 0x2D, 0x2E
@@ -223,8 +225,8 @@ class Sensor:
     def _anfrage(self, art, daten):
         puffer = ctypes.create_string_buffer(bytes(daten), 4)
         try:
-            fcntl.ioctl(self.fd, self.ABFRAGE, struct.pack(
-                "BBBxHxxP", self.einheit, self.REGISTER, art, 4, ctypes.addressof(puffer)))
+            fcntl.ioctl(self.fd, self.ABFRAGE, self.ANFRAGE.pack(
+                self.einheit, self.REGISTER, art, 4, ctypes.addressof(puffer)))
         except OSError as e:
             raise ScanFehler(f"Der Bildsensor laesst sich nicht einstellen: {e.strerror}")
         return puffer.raw
@@ -425,6 +427,7 @@ class Scanner:
 class Knopf:
     """Copy-Knopf oben am Scanner. Er meldet sich nur, solange die Kamera laeuft."""
     EREIGNIS = struct.Struct("llHHi")   # Zeit (2x), Typ, Code, Wert
+    DRUCK = 1, 212, 1                   # Taste, KEY_CAMERA, gedrueckt
 
     def __init__(self):
         self.fd = None
@@ -451,7 +454,7 @@ class Knopf:
         except OSError:                 # Scanner abgezogen
             self.schliessen()
             return False
-        return any(typ == 1 and wert == 1 for _, _, typ, _, wert in self.EREIGNIS.iter_unpack(daten))
+        return any(tuple(druck) == self.DRUCK for _, _, *druck in self.EREIGNIS.iter_unpack(daten))
 
     def schliessen(self):
         if self.fd is not None:
@@ -483,6 +486,11 @@ class Bedienung:
         return zeile.decode(errors="replace").strip().lower()
 
     def warten(self, text):
+        """Schritt eines gefuehrten Ablaufs. Mit q endet das Programm."""
+        if self.frage(text) == "q":
+            raise EOFError
+
+    def frage(self, text):
         """Gibt die eingetippte Zeile zurueck; Knopf oder nur Enter ergeben ''."""
         print(text, end="", flush=True)
         kamera = None
@@ -614,6 +622,7 @@ def aufnehmen_doppelt(scanner, anzahl, bedienung):
 
 def nach_rgb(yuyv):
     """YUYV in RGB-Werte (linear zur Helligkeit) wandeln, Schwarzwert abgezogen."""
+    yuyv = yuyv.astype(np.float32, copy=False)      # in uint8 liefe die Rechnung ueber
     y = 1.164 * (yuyv[..., 0] - 16)
 
     def farbe(ebene, faktor):
@@ -1110,7 +1119,7 @@ def main():
         frage = ("Dia einlegen, dann Enter oder Copy druecken (q = Ende): " if scanner.sensor else
                  "Dia einlegen, dann Enter oder Copy druecken (h = heller Himmel, q = Ende): ")
         while True:
-            taste = bedienung.warten(frage)
+            taste = bedienung.frage(frage)
             if taste == "q":
                 break
             if scanner.sensor or taste == "h":
