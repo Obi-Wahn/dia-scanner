@@ -4,7 +4,8 @@
   python3 dia-gui.py             Fenster öffnen
   python3 dia-gui.py --starter   Eintrag im Anwendungsmenü anlegen
 
-dia-scan.py muss im selben Ordner liegen. Einstellungen werden in dia-gui.json gemerkt.
+dia-scan.py muss im selben Ordner liegen, unter Windows auch dia_windows.py.
+Einstellungen werden in dia-gui.json gemerkt.
 Fedora: sudo dnf install v4l-utils python3-numpy python3-pillow python3-gobject gtk3
 Mint:   sudo apt install v4l-utils python3-numpy python3-pil python3-gi gir1.2-gtk-3.0
 """
@@ -15,7 +16,6 @@ import json
 import os
 import queue
 import re
-import select
 import subprocess
 import sys
 import tempfile
@@ -37,14 +37,21 @@ _spec = importlib.util.spec_from_file_location("dia_scan", os.path.join(ORDNER, 
 kern = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(kern)
 
-EINSTELLUNGEN = os.path.join(ORDNER, "dia-gui.json")
+WINDOWS = kern.WINDOWS
+if WINDOWS:
+    import winsound
+    SCANS = os.path.join(GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_PICTURES)
+                         or os.path.expanduser("~"), "Dia-Scans")
+else:
+    SCANS = os.path.join(ORDNER, "scans")
+
+EINSTELLUNGEN = os.path.join(kern.DATEN, "dia-gui.json")
 SYMBOL = os.path.join(ORDNER, "dia-scanner.svg")
 STARTER = "dia-scanner"             # Name der .desktop-Datei, daran erkennt der Desktop das Fenster
 BILD_STANDARD = dict(heller=0.0, gamma=1.45, saettigung=1.0, waerme=0.0)
 STANDARD = dict(BILD_STANDARD, drehen=0, spiegeln=False, ganz=False, bilder=4, automatik=False, ton=True,
-                ordner=os.path.join(ORDNER, "scans"), name="dia", aufgenommen="", format="jpg", qualitaet=95)
+                ordner=SCANS, name="dia", aufgenommen="", format="jpg", qualitaet=95)
 VORSCHAU = kern.VORSCHAU
-VORSCHAU_BYTES = VORSCHAU[0] * VORSCHAU[1] * 2
 
 
 def lade_einstellungen():
@@ -168,7 +175,6 @@ class Arbeiter(threading.Thread):
         super().__init__(daemon=True)
         self.fenster = fenster
         self.befehle = queue.Queue()
-        self.weckruf = os.pipe()
         self.ende = False
         self.erkennung = DiaErkennung()
         self.rohbild = None             # (pfad, normal, kurz, aufgenommen) des letzten Scans
@@ -179,7 +185,6 @@ class Arbeiter(threading.Thread):
     # ---- vom Fenster aufgerufen
     def befehl(self, name):
         self.befehle.put(name)
-        os.write(self.weckruf[1], b"x")
 
     def beenden(self):
         self.ende = True
@@ -218,10 +223,7 @@ class Arbeiter(threading.Thread):
     def betrieb(self, scanner):
         self.scanner = scanner
         self.geraet = scanner.geraet
-        bedienung = kern.Bedienung(self.geraet)
-        self.knopf = bedienung.knopf
-        self.knopf_lesen = bedienung._gedrueckt
-        self.bedienung = bedienung
+        self.knopf = kern.finde_knopf(scanner)
         self.lade_licht()
         self.melde("verbunden", self.knopf is not None, bool(scanner.sensor))
         try:
@@ -250,9 +252,8 @@ class Arbeiter(threading.Thread):
                 self.erkennung.neu_beginnen()
                 self.melde("bereit")
         finally:
-            if bedienung.knopf is not None:
-                os.close(bedienung.knopf)
-                bedienung.knopf = None
+            if self.knopf:
+                self.knopf.schliessen()
 
     def lade_licht(self):
         self.licht = kern.lade_licht(self.scanner.verstaerkung)
@@ -338,25 +339,14 @@ class Arbeiter(threading.Thread):
 
     def live(self, gefuehrt=False):
         """Zeigt das Live-Bild, bis etwas zu tun ist, und gibt den Befehl zurück."""
-        b, h = VORSCHAU
-        kern.v4l2(self.geraet, f"--set-fmt-video=width={b},height={h},pixelformat=YUYV")
-        kamera = subprocess.Popen(["v4l2-ctl", "-d", self.geraet, "--stream-mmap", "--stream-to=-"],
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  stderr=subprocess.DEVNULL, bufsize=0)
-        aus = kamera.stdout.fileno()
-        puffer = bytearray()
         regler = None
         beginn = letztes = time.monotonic()
-        try:
+        with kern.Kamera(self.geraet, *VORSCHAU) as kamera:
             while True:
-                quellen = [aus, self.weckruf[0]]
-                if self.bedienung.knopf is not None:
-                    quellen.append(self.bedienung.knopf)
-                bereit = select.select(quellen, [], [], 1)[0]
+                roh = kamera.naechstes(0.04)        # so lange warten Befehle und Knopf höchstens
                 jetzt = time.monotonic()
-                if self.weckruf[0] in bereit:
-                    os.read(self.weckruf[0], 1)
-                    befehl = self.befehle.get()
+                befehl = None if self.befehle.empty() else self.befehle.get()
+                if befehl:
                     if befehl in ("ende", "abbrechen") and (gefuehrt or self.ende):
                         raise Abbruch
                     if befehl.startswith("neu:"):
@@ -366,34 +356,21 @@ class Arbeiter(threading.Thread):
                             return befehl
                     elif not gefuehrt and befehl != "abbrechen":
                         return befehl
-                if self.bedienung.knopf in bereit and self.knopf_lesen() and jetzt > beginn + 0.7:
+                if self.knopf and self.knopf.gedrueckt() and jetzt > beginn + 0.7:
                     return "weiter" if gefuehrt else "scan"
-                if aus in bereit:
-                    daten = os.read(aus, 1 << 20)
-                    if not daten:
-                        raise kern.ScanFehler("Der Scanner liefert kein Bild mehr. "
-                                              "Benutzt ihn gerade ein anderes Programm?")
-                    puffer += daten
-                    if len(puffer) >= VORSCHAU_BYTES:
-                        roh = np.frombuffer(bytes(puffer[:VORSCHAU_BYTES]), np.uint8)
-                        del puffer[:VORSCHAU_BYTES]
-                        letztes = jetzt
-                        roh = roh.reshape(h, b, 2)
-                        if self.scanner.sensor:
-                            if regler is None:
-                                regler = kern.Belichtung(self.scanner.sensor, self.scanner.zeit)
-                            elif regler.bild(roh):
-                                self.scanner.zeit = regler.zeit
-                        self.zeige(roh, jetzt)
-                        if (not gefuehrt and self.fenster.optionen().automatik
-                                and self.erkennung.neues_dia):
-                            return "auto"
+                if roh is not None:
+                    letztes = jetzt
+                    if self.scanner.sensor:
+                        if regler is None:
+                            regler = kern.Belichtung(self.scanner.sensor, self.scanner.zeit)
+                        elif regler.bild(roh):
+                            self.scanner.zeit = regler.zeit
+                    self.zeige(roh, jetzt)
+                    if (not gefuehrt and self.fenster.optionen().automatik
+                            and self.erkennung.neues_dia):
+                        return "auto"
                 elif jetzt - letztes > 8:
                     raise kern.ScanFehler("Der Scanner liefert kein Bild. Bitte ab- und anstecken.")
-        finally:
-            kamera.terminate()
-            kamera.stdout.close()
-            kamera.wait()
 
     def zeige(self, roh, jetzt):
         # Halbe Auflösung reicht: jede zweite Zeile, jedes zweite Pixelpaar
@@ -440,6 +417,12 @@ class Ton:
             threading.Thread(target=self.abspielen, args=(self.pfad(name),), daemon=True).start()
 
     def abspielen(self, pfad):
+        if WINDOWS:
+            try:
+                winsound.PlaySound(pfad, winsound.SND_FILENAME)
+            except RuntimeError:
+                pass
+            return
         for programm in self.PROGRAMME:
             try:
                 if subprocess.run([*programm, pfad], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -900,7 +883,7 @@ class Fenster(Gtk.ApplicationWindow):
         self.arbeiter.befehl("neu:" + self.letzter)
 
     def name_geaendert(self, feld):
-        sauber = re.sub(r"[/\\\0]", "-", feld.get_text()).strip().lstrip(".")
+        sauber = re.sub(r'[/\\\0<>:"|?*]', "-", feld.get_text()).strip().lstrip(".")
         self.setze_wert("name", sauber or "dia")
 
     def datum_geaendert(self, feld):
@@ -924,6 +907,12 @@ class Fenster(Gtk.ApplicationWindow):
         d.destroy()
 
     def oeffnen(self, pfad):
+        if WINDOWS:
+            try:
+                os.startfile(pfad)
+            except OSError as e:
+                self.meldung.set_text(f"Öffnen nicht möglich: {e.strerror}")
+            return
         try:
             Gtk.show_uri_on_window(self, Gio.File.new_for_path(pfad).get_uri(), Gdk.CURRENT_TIME)
         except GLib.Error as e:
@@ -985,7 +974,7 @@ def starter_anlegen():
 
 
 def main():
-    if "--starter" in sys.argv:
+    if "--starter" in sys.argv and not WINDOWS:
         starter_anlegen()
         return
     GLib.set_prgname(STARTER)
@@ -994,6 +983,8 @@ def main():
         Gtk.Window.set_default_icon_from_file(SYMBOL)
     except GLib.Error:
         pass                            # ohne SVG-Unterstützung bleibt das allgemeine Symbol
+    if WINDOWS:
+        Gtk.Settings.get_default().set_property("gtk-font-name", "Segoe UI 9")
     app = Gtk.Application(application_id="de.diascanner.Gui")
     app.connect("activate", lambda a: (a.get_active_window() or Fenster(a)).present())
     app.run(None)

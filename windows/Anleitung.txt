@@ -1,0 +1,22 @@
+Dia-Scanner für Windows 10 und 11 (Rollei DF-S 50 SE)
+
+Start
+1. Die ZIP-Datei mit Rechtsklick und "Alle extrahieren" vollständig entpacken.
+2. Den Scanner direkt am PC einstecken, andere Kameraprogramme schließen.
+3. Dia-Scanner.exe doppelklicken. Meldet Windows "Der Computer wurde durch
+   Windows geschützt": "Weitere Informationen", dann "Trotzdem ausführen".
+   Die Warnung kommt, weil das Programm nicht signiert ist.
+4. Beim ersten Mal auf "Kalibrieren" klicken und den Anweisungen folgen.
+
+Danach ein Dia einschieben und "Scannen", die Leertaste oder den Copy-Knopf
+drücken. Der Serien-Scan nimmt jedes neue Dia von selbst auf.
+
+Die Bilder liegen im Ordner "Dia-Scans" unter "Bilder". Einstellungen und
+Kalibrierung liegen in %LOCALAPPDATA%\Dia-Scanner und bleiben erhalten, wenn
+der Programmordner durch eine neue Version ersetzt wird.
+
+Installiert wird nichts. Zum Entfernen beide Ordner löschen.
+Das Programm arbeitet nur auf diesem PC und sendet nichts ins Internet.
+
+Die Lizenzen der mitgelieferten Bausteine (Python, GTK und andere) liegen in
+python\LICENSE_PYTHON.txt und python\Lizenzen.
