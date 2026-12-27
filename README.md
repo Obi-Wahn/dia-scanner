@@ -176,9 +176,13 @@ Diese Skripte werden zum Scannen nicht gebraucht. Sie dienen dazu, Farbkorrektur
 - `dia-belichtung.sh` sucht einen Weg, den Scanner kürzer belichten zu lassen als die Automatik.
 - `dia-knopf.py` prüft, ob der Copy-Knopf unter Linux ankommt (mit `sudo` starten).
 
+## Fehlersuche
+
+Unerwartete Fehler und Verbindungsprobleme stehen mit Uhrzeit in `dia-scanner.log`, unter Linux im Programmordner, unter Windows in `%LOCALAPPDATA%\Dia-Scanner`. Die Datei bleibt auf dem Rechner und wird nicht größer als etwa ein halbes Megabyte, danach beginnt eine neue, und eine ältere bleibt erhalten. Sie kann Ordner- und Dateinamen enthalten, vor dem Weitergeben also kurz durchsehen.
+
 ## Datenschutz
 
-Die Skripte arbeiten nur lokal und legen ihre Dateien im eigenen Ordner ab (unter Windows in den oben genannten Ordnern), außer du wählst in der Oberfläche einen anderen oder legst die Desktop-Verknüpfung an. Scans, Messdaten, Kalibrierung und gemerkte Einstellungen sind in `.gitignore` ausgeschlossen und landen nicht versehentlich im Repository.
+Die Skripte arbeiten nur lokal und legen ihre Dateien im eigenen Ordner ab (unter Windows in den oben genannten Ordnern), außer du wählst in der Oberfläche einen anderen oder legst die Desktop-Verknüpfung an. Scans, Messdaten, Kalibrierung, Fehlerprotokoll und gemerkte Einstellungen sind in `.gitignore` ausgeschlossen und landen nicht versehentlich im Repository.
 
 ## Lizenz
 

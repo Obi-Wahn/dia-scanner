@@ -85,8 +85,13 @@ def lade_einstellungen():
         with open(EINSTELLUNGEN, encoding="utf-8") as f:
             gelesen = json.load(f)
         werte.update({k: v for k, v in gelesen.items() if brauchbar(k, v)})
-    except (OSError, ValueError, AttributeError):
-        pass
+        unbrauchbar = [k for k in gelesen if k in STANDARD and not brauchbar(k, gelesen[k])]
+        if unbrauchbar:
+            kern.log.warning("Einstellungen mit unbrauchbarem Wert, Standard gilt: %s", ", ".join(unbrauchbar))
+    except FileNotFoundError:
+        pass                            # erster Start
+    except (OSError, ValueError, AttributeError) as e:
+        kern.log.warning("Einstellungen nicht lesbar, Standard gilt: %s", e)
     werte["name"] = sauberer_name(werte["name"])
     return werte
 
@@ -242,9 +247,11 @@ class Arbeiter(threading.Thread):
             except Abbruch:
                 pass
             except kern.ScanFehler as e:
+                kern.log.warning("Kein Scanner: %s", e)
                 self.melde("getrennt", str(e))
                 self.pause(3)
             except Exception as e:      # Fenster soll auch bei Unerwartetem weiterlaufen
+                kern.log.exception("Unerwarteter Fehler am Scanner")
                 self.melde("getrennt", f"{type(e).__name__}: {e}")
                 self.pause(3)
             finally:
@@ -253,6 +260,7 @@ class Arbeiter(threading.Thread):
                     if scanner:
                         scanner.schliessen()
                 except Exception as e:  # sonst endet der Thread, und der Scanner bleibt unbenutzbar
+                    kern.log.exception("Unerwarteter Fehler beim Freigeben des Scanners")
                     self.melde("hinweis", f"{type(e).__name__}: {e}")
                 self.entwickelt()
                 self.raeumt_auf = False
@@ -290,6 +298,7 @@ class Arbeiter(threading.Thread):
                     kern.vorbereiten(self.geraet)
                     self.melde("hinweis", "Abgebrochen.")
                 except kern.ScanFehler as e:
+                    kern.log.warning("Abgebrochen: %s", e)
                     kern.finde_scanner()        # abgezogen? Dann neu verbinden
                     kern.vorbereiten(self.geraet)
                     self.melde("hinweis", str(e))
@@ -359,6 +368,7 @@ class Arbeiter(threading.Thread):
             self.sichern(bild, pfad, opt)
             self.melde("gescannt", pfad, self.vorschaubild(bild, 1400), self.vorschaubild(bild, 150))
         except Exception as e:          # muss auffallen, das Dia ist womöglich schon heraus
+            kern.log.exception("Scan nicht gespeichert")
             self.melde("speicherfehler", str(e) or type(e).__name__)
 
     def sichern(self, bild, pfad, opt):
@@ -1267,8 +1277,8 @@ class Fenster(Gtk.ApplicationWindow):
         try:
             with kern.ersetzen(EINSTELLUNGEN) as f:
                 f.write(json.dumps(self.werte, indent=2, ensure_ascii=False).encode())
-        except OSError:
-            pass
+        except (OSError, ValueError) as e:      # ValueError: Ordnername nicht als UTF-8 darstellbar
+            kern.log.warning("Einstellungen nicht gespeichert: %s", e)
         self.schliesst_seit = time.monotonic()
         self.setze_modus("ende", "Wird beendet …",
                          "Der Scanner wird freigegeben, danach schließt sich das Fenster von selbst.")
@@ -1316,6 +1326,7 @@ def main():
     if "--starter" in sys.argv and not WINDOWS:
         starter_anlegen()
         return
+    kern.protokoll_starten()
     GLib.set_prgname(STARTER)
     Gdk.set_program_class(STARTER)
     try:

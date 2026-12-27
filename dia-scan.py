@@ -15,12 +15,15 @@ import contextlib
 import ctypes
 import datetime
 import glob
+import logging
+import logging.handlers
 import os
 import re
 import select
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 import numpy as np
@@ -35,6 +38,7 @@ else:
 ORDNER = os.path.dirname(os.path.abspath(__file__))
 DATEN = dia_windows.datenordner() if WINDOWS else ORDNER     # Kalibrierung und Einstellungen
 KALIBRIERUNG = os.path.join(DATEN, "kalibrierung.npz")
+PROTOKOLL = os.path.join(DATEN, "dia-scanner.log")
 BREITE, HOEHE = 2592, 1944
 
 # Aus Messbildern dieses Scanners bestimmt. Die Kamera skaliert die Farbanteile mit
@@ -67,6 +71,44 @@ if WINDOWS:
 else:
     class ScanFehler(Exception):
         pass
+
+log = logging.getLogger("dia-scanner")
+
+
+class NurNeues(logging.Filter):
+    """Laesst dieselbe Meldung hoechstens einmal je Stunde durch, etwa beim Warten auf den Scanner."""
+
+    def __init__(self):
+        super().__init__()
+        self.zuletzt = {}
+
+    def filter(self, eintrag):
+        text = eintrag.getMessage() + repr(eintrag.exc_info and eintrag.exc_info[1])
+        jetzt = time.monotonic()
+        if jetzt - self.zuletzt.get(text, -3600) < 3600:
+            return False
+        self.zuletzt[text] = jetzt
+        return True
+
+
+def protokoll_starten():
+    """Schreibt Fehler in PROTOKOLL. Ist das nicht moeglich, laeuft das Programm ohne weiter."""
+    logging.raiseExceptions = False
+    datei = logging.handlers.RotatingFileHandler(PROTOKOLL, maxBytes=500_000, backupCount=1,
+                                                 encoding="utf-8", errors="replace", delay=True)
+    datei.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    datei.addFilter(NurNeues())
+    log.addHandler(datei)
+    log.propagate = False
+
+    def unerwartet(art, fehler, spur):
+        if issubclass(art, Exception):
+            log.error("Unerwarteter Fehler", exc_info=(art, fehler, spur))
+        sys.__excepthook__(art, fehler, spur)
+
+    sys.excepthook = unerwartet
+    threading.excepthook = lambda e: unerwartet(e.exc_type, e.exc_value, e.exc_traceback)
+
 
 # Umschliesst alles, was ein Thread mit dem Scanner macht. Nur Windows braucht das.
 scanner_thread = dia_windows.com if WINDOWS else contextlib.nullcontext
@@ -346,9 +388,10 @@ class Scanner:
                 kamera.bild()
                 if sensor.passt():
                     self.sensor = sensor
-        except (OSError, ScanFehler):
+        except (OSError, ScanFehler) as e:
             if WINDOWS:
                 raise
+            log.warning("Bildsensor nicht direkt einstellbar: %s", e)
         finally:
             if sensor and self.sensor is None:
                 sensor.schliessen()
@@ -370,8 +413,8 @@ class Scanner:
                     kamera.bild(8)
                     self.sensor.verstaerken(*WERK)
                     self.sensor.automatik(True)
-            except (OSError, ScanFehler):
-                pass
+            except (OSError, ScanFehler) as e:
+                log.warning("Werkswerte nicht wiederhergestellt: %s", e)
             self.sensor.schliessen()
             self.sensor = None
         zuruecksetzen(self.geraet)
@@ -1084,6 +1127,7 @@ def main():
 
 
 if __name__ == "__main__":
+    protokoll_starten()
     try:
         main()
     except ScanFehler as e:
