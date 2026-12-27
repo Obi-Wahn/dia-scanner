@@ -5,7 +5,7 @@ set -euo pipefail
 
 dev=""
 for d in $(ls /dev/video* 2>/dev/null | sort -V); do
-    if udevadm info -q property "$d" | grep -q '^ID_VENDOR_ID=0ac8'; then dev=$d; break; fi
+    if [ "$(udevadm info -q property "$d" | grep -cxE 'ID_VENDOR_ID=0ac8|ID_MODEL_ID=3370')" = 2 ]; then dev=$d; break; fi
 done
 [ -n "$dev" ] || { echo "Scanner nicht gefunden. Ist er eingesteckt?" >&2; exit 1; }
 echo "Scanner: $dev"

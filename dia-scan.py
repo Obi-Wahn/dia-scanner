@@ -177,7 +177,7 @@ def finde_scanner():
     for pfad in pfade:
         info = subprocess.run(["udevadm", "info", "-q", "property", pfad],
                               capture_output=True, text=True).stdout
-        if "ID_VENDOR_ID=0ac8" in info.splitlines():
+        if {"ID_VENDOR_ID=0ac8", "ID_MODEL_ID=3370"} <= set(info.splitlines()):
             return pfad
     raise ScanFehler("Scanner nicht gefunden. Ist er eingesteckt?")
 
