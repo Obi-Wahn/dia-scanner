@@ -44,7 +44,7 @@ Danach den Scanner ab- und wieder anstecken. Ohne die Regel geht alles weiterhin
 
 Unter Windows gibt es die grafische Oberfläche als fertiges Paket mit eigenem Python, installiert wird nichts. Ein Treiber ist nicht nötig. `Dia-Scanner-Windows.zip` bei den [Releases](https://github.com/Obi-Wahn/dia-scanner/releases) herunterladen, unter Windows vollständig entpacken und `Dia-Scanner.exe` starten. Die Scans liegen in „Bilder“ im Ordner „Dia-Scans“, Einstellungen und Kalibrierung in `%LOCALAPPDATA%\Dia-Scanner`. Der Copy-Knopf geht ohne weitere Einrichtung. Die Benutzung im Terminal und die Messhilfen gibt es nur unter Linux.
 
-Das Paket baut GitHub: unter „Actions“ den Ablauf „Windows-Paket“ wählen, auf „Run workflow“ klicken und eine Versionsnummer eingeben. Er baut die ZIP-Datei, startet das Programm zur Probe unter Windows und legt das Release an. Selbst bauen geht unter Linux, die Voraussetzungen stehen am Anfang des Skripts:
+Das Paket baut GitHub: unter „Actions“ den Ablauf „Windows-Paket“ wählen, auf „Run workflow“ klicken und eine Versionsnummer eingeben. Er baut die ZIP-Datei, startet das Programm zur Probe unter Windows und legt das Release an. Wer ein Release stattdessen auf der Release-Seite veröffentlicht, bekommt die ZIP-Datei nach ein paar Minuten von selbst angehängt. Selbst bauen geht unter Linux, die Voraussetzungen stehen am Anfang des Skripts:
 
 ```bash
 windows/paket.sh ZIELORDNER

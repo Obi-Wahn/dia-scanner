@@ -1,5 +1,6 @@
 # Baut das Windows-Paket und startet es zur Probe auf einem Windows-Rechner von GitHub.
 # Von Hand gestartet (Actions, „Windows-Paket“, „Run workflow“) wird danach ein Release angelegt.
+# Wird ein Release auf der Release-Seite veröffentlicht, kommt die ZIP-Datei dort dazu.
 name: Windows-Paket
 
 on:
@@ -8,6 +9,8 @@ on:
       version:
         description: Versionsnummer für das Release, z. B. 0.9.0
         required: true
+  release:
+    types: [published]
   pull_request:
     paths:
       - .github/workflows/windows-paket.yml
@@ -87,7 +90,7 @@ jobs:
 
   release:
     needs: probestart
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -97,7 +100,14 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: Dia-Scanner-Windows
+      - name: ZIP-Datei an das veröffentlichte Release hängen
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" Dia-Scanner-Windows.zip --clobber
       - name: Release anlegen
+        if: github.event_name == 'workflow_dispatch'
         env:
           VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
