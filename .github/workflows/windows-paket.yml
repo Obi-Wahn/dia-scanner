@@ -1,0 +1,110 @@
+# Baut das Windows-Paket und startet es zur Probe auf einem Windows-Rechner von GitHub.
+# Von Hand gestartet (Actions, „Windows-Paket“, „Run workflow“) wird danach ein Release angelegt.
+name: Windows-Paket
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Versionsnummer für das Release, z. B. 0.9.0
+        required: true
+  pull_request:
+    paths:
+      - .github/workflows/windows-paket.yml
+      - windows/**
+      - dia-gui.py
+      - dia-scan.py
+      - dia_windows.py
+      - dia-scanner.svg
+
+permissions:
+  contents: read
+
+jobs:
+  bauen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Versionsnummer prüfen
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::Bitte nur eine Nummer wie 0.9.0 angeben, ohne v davor."; exit 1
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" >/dev/null 2>&1; then
+              echo "::error::Version $VERSION gibt es schon."; exit 1
+          fi
+      - uses: actions/checkout@v7
+      - name: Werkzeuge installieren
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq gcc-mingw-w64-x86-64 libglib2.0-bin librsvg2-bin python3-pil zip
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL --retry 3 -o "$HOME/.local/bin/micromamba" \
+              https://github.com/mamba-org/micromamba-releases/releases/latest/download/micromamba-linux-64
+          chmod +x "$HOME/.local/bin/micromamba"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Paket bauen
+        run: PATH="$HOME/.local/bin:/usr/bin:$PATH" windows/paket.sh paket
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Dia-Scanner-Windows
+          path: paket/Dia-Scanner-Windows.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  probestart:
+    needs: bauen
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Dia-Scanner-Windows
+      - name: Programm starten (ohne Scanner)
+        shell: pwsh
+        run: |
+          Expand-Archive Dia-Scanner-Windows.zip -DestinationPath entpackt
+          $start = Start-Process entpackt\Dia-Scanner\Dia-Scanner.exe -PassThru
+          $fenster = $null
+          foreach ($i in 1..60) {
+              Start-Sleep 1
+              $fenster = Get-Process python -ErrorAction SilentlyContinue |
+                  Where-Object MainWindowTitle -eq 'Dia-Scanner'
+              if ($fenster -or $start.HasExited) { break }
+          }
+          if ($fenster) { Start-Sleep 5 }
+          $meldungen = Get-Content "$env:LOCALAPPDATA\Dia-Scanner\meldungen.txt" -Raw -ErrorAction SilentlyContinue
+          Write-Host "Meldungen: $meldungen"
+          if (-not $fenster) { throw 'Das Programmfenster ist nicht erschienen.' }
+          if ($start.HasExited) { throw 'Das Programm hat sich gleich wieder beendet.' }
+          if ($meldungen -match 'Traceback') { throw 'Das Programm meldet einen Fehler.' }
+          Stop-Process -Id $fenster.Id
+
+  release:
+    needs: probestart
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: Dia-Scanner-Windows
+      - name: Release anlegen
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+              cat windows/Release.md
+              printf '\nSHA-256 der ZIP-Datei: `%s`\n' "$(sha256sum Dia-Scanner-Windows.zip | cut -d' ' -f1)"
+          } > "$RUNNER_TEMP/text.md"
+          gh release create "v$VERSION" Dia-Scanner-Windows.zip --target "$GITHUB_SHA" \
+              --title "Dia-Scanner $VERSION" --notes-file "$RUNNER_TEMP/text.md"
