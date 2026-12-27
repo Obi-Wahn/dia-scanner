@@ -1,6 +1,6 @@
 # dia-scanner
 
-Dias mit dem **Rollei DF-S 50 SE** unter Linux scannen.
+Dias mit dem **Rollei DF-S 50 SE** unter Linux und Windows scannen.
 
 Der Scanner (USB-ID `0ac8:3370`) meldet sich wie eine Webcam und läuft mit dem Treiber `uvcvideo`, der im Linux-Kernel enthalten ist. In normalen Webcam-Programmen sind die Bilder aber stark blaustichig. `dia-scan.py` stellt Belichtungszeit und Farbverstärkung direkt am Bildsensor ein, gleicht die Lampenfarbe aus und speichert fertige Bilder. Mit `dia-gui.py` gibt es dazu eine grafische Oberfläche.
 
@@ -39,6 +39,16 @@ sudo udevadm control --reload
 ```
 
 Danach den Scanner ab- und wieder anstecken. Ohne die Regel geht alles weiterhin mit der Enter-Taste.
+
+### Windows 10 und 11
+
+Unter Windows gibt es die grafische Oberfläche als fertiges Paket mit eigenem Python, installiert wird nichts. Ein Treiber ist nicht nötig. Das Paket baut `windows/paket.sh` unter Linux, die Voraussetzungen stehen am Anfang des Skripts:
+
+```bash
+windows/paket.sh ZIELORDNER
+```
+
+Die entstandene `Dia-Scanner-Windows.zip` unter Windows vollständig entpacken und `Dia-Scanner.exe` starten. Die Scans liegen in „Bilder“ im Ordner „Dia-Scans“, Einstellungen und Kalibrierung in `%LOCALAPPDATA%\Dia-Scanner`. Der Copy-Knopf geht ohne weitere Einrichtung. Die Benutzung im Terminal und die Messhilfen gibt es nur unter Linux.
 
 ## Grafische Oberfläche
 
@@ -161,7 +171,7 @@ Diese Skripte werden zum Scannen nicht gebraucht. Sie dienen dazu, Farbkorrektur
 
 ## Datenschutz
 
-Die Skripte arbeiten nur lokal und legen ihre Dateien im eigenen Ordner ab, außer du wählst in der Oberfläche einen anderen oder legst die Desktop-Verknüpfung an. Scans, Messdaten, Kalibrierung und gemerkte Einstellungen sind in `.gitignore` ausgeschlossen und landen nicht versehentlich im Repository.
+Die Skripte arbeiten nur lokal und legen ihre Dateien im eigenen Ordner ab (unter Windows in den oben genannten Ordnern), außer du wählst in der Oberfläche einen anderen oder legst die Desktop-Verknüpfung an. Scans, Messdaten, Kalibrierung und gemerkte Einstellungen sind in `.gitignore` ausgeschlossen und landen nicht versehentlich im Repository.
 
 ## Lizenz
 

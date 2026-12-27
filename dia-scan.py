@@ -7,11 +7,12 @@
 
 Alle Dateien landen im Ordner dieses Skripts (Bilder in scans/).
 Braucht: v4l-utils, python3-numpy, python3-pillow (Mint: python3-pil).
+Unter Windows nutzt dia-gui.py dieses Skript zusammen mit dia_windows.py, im Terminal
+laeuft es nur unter Linux.
 """
 import argparse
 import ctypes
 import datetime
-import fcntl
 import glob
 import os
 import re
@@ -24,8 +25,15 @@ import time
 import numpy as np
 from PIL import Image
 
+WINDOWS = sys.platform == "win32"
+if WINDOWS:
+    import dia_windows
+else:
+    import fcntl
+
 ORDNER = os.path.dirname(os.path.abspath(__file__))
-KALIBRIERUNG = os.path.join(ORDNER, "kalibrierung.npz")
+DATEN = dia_windows.datenordner() if WINDOWS else ORDNER     # Kalibrierung und Einstellungen
+KALIBRIERUNG = os.path.join(DATEN, "kalibrierung.npz")
 BREITE, HOEHE = 2592, 1944
 
 # Aus Messbildern dieses Scanners bestimmt. Die Kamera skaliert die Farbanteile mit
@@ -48,8 +56,11 @@ EINSTELLUNGEN = [("white_balance_automatic", 0), ("white_balance_temperature", 6
 STANDARD = [("white_balance_automatic", 1), ("saturation", 5), ("auto_exposure", 3)]
 
 
-class ScanFehler(Exception):
-    pass
+if WINDOWS:
+    ScanFehler = dia_windows.ScanFehler
+else:
+    class ScanFehler(Exception):
+        pass
 
 
 def hinweis(text):
@@ -70,7 +81,16 @@ def v4l2(geraet, *args):
     return p.stdout
 
 
+def regler_setzen(geraet, name, wert):
+    if WINDOWS:
+        dia_windows.regler_setzen(geraet, name, wert)
+    else:
+        v4l2(geraet, f"--set-ctrl={name}={wert}")
+
+
 def finde_scanner():
+    if WINDOWS:
+        return dia_windows.finde_scanner()
     pfade = sorted(glob.glob("/dev/video*"), key=lambda s: int(re.sub(r"\D", "", s) or 0))
     for pfad in pfade:
         info = subprocess.run(["udevadm", "info", "-q", "property", pfad],
@@ -93,6 +113,11 @@ class Sensor:
     ZEIT, GRUEN1, BLAU, ROT, GRUEN2 = 0x09, 0x2B, 0x2C, 0x2D, 0x2E
 
     def __init__(self, geraet):
+        if WINDOWS:
+            zusatz = dia_windows.Zusatz(geraet, self.GUID, self.REGISTER)
+            self._anfrage = lambda art, daten: zusatz.ruf(art == self.SETZEN, daten)
+            self.fd = None
+            return
         self.einheit = self._finde_einheit(geraet)
         self.fd = os.open(geraet, os.O_RDWR | os.O_NONBLOCK)
 
@@ -110,7 +135,8 @@ class Sensor:
         raise ScanFehler("Zusatzschnittstelle nicht vorhanden.")
 
     def schliessen(self):
-        os.close(self.fd)
+        if self.fd is not None:
+            os.close(self.fd)
 
     def _anfrage(self, art, daten):
         puffer = ctypes.create_string_buffer(bytes(daten), 4)
@@ -209,22 +235,30 @@ class Kamera:
 
     def __init__(self, geraet, breite, hoehe):
         self.form = (hoehe, breite, 2)
+        self.feld, self.voll = np.empty(self.form, np.uint8), 0
         v4l2(geraet, f"--set-fmt-video=width={breite},height={hoehe},pixelformat=YUYV")
         self.prozess = subprocess.Popen(
             ["v4l2-ctl", "-d", geraet, "--stream-mmap", "--stream-to=-"], bufsize=0,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
-    def bild(self):
-        feld = np.empty(self.form, np.uint8)
-        ziel, voll = memoryview(feld).cast("B"), 0
-        while voll < len(ziel):
-            if not select.select([self.prozess.stdout], [], [], 20)[0]:
-                raise ScanFehler("Der Scanner liefert kein Bild. Bitte ab- und anstecken.")
-            anzahl = self.prozess.stdout.readinto(ziel[voll:])
+    def naechstes(self, sekunden):
+        """Naechstes Bild oder None, wenn bis dahin keines fertig ist."""
+        ziel, ende = memoryview(self.feld).cast("B"), time.monotonic() + sekunden
+        while self.voll < len(ziel):
+            if not select.select([self.prozess.stdout], [], [], max(ende - time.monotonic(), 0))[0]:
+                return None
+            anzahl = self.prozess.stdout.readinto(ziel[self.voll:])
             if not anzahl:
                 raise ScanFehler("Der Scanner liefert kein Bild mehr. "
                                  "Benutzt ihn gerade ein anderes Programm?")
-            voll += anzahl
+            self.voll += anzahl
+        feld, self.feld, self.voll = self.feld, np.empty(self.form, np.uint8), 0
+        return feld
+
+    def bild(self):
+        feld = self.naechstes(20)
+        if feld is None:
+            raise ScanFehler("Der Scanner liefert kein Bild. Bitte ab- und anstecken.")
         return feld
 
     def __enter__(self):
@@ -236,6 +270,10 @@ class Kamera:
         self.prozess.wait()
 
 
+if WINDOWS:
+    Kamera = dia_windows.Kamera
+
+
 class Scanner:
     """Der angeschlossene Scanner. `sensor` ist None, wenn nur die Automatik benutzbar ist."""
 
@@ -243,6 +281,14 @@ class Scanner:
         self.geraet = geraet
         self.sensor = None
         self.zeit = 250             # zuletzt passende Belichtungszeit, bezogen auf VORSCHAU
+        try:
+            self._verbinden(geraet)
+        except BaseException:
+            if WINDOWS:
+                dia_windows.schliessen(geraet)
+            raise
+
+    def _verbinden(self, geraet):
         vorbereiten(geraet)
         sensor = None
         try:
@@ -252,10 +298,13 @@ class Scanner:
                 if sensor.passt():
                     self.sensor = sensor
         except (OSError, ScanFehler):
-            pass
+            if WINDOWS:
+                raise
         if self.sensor is None:
             if sensor:
                 sensor.schliessen()
+            if WINDOWS:             # die Ausweichloesung unten gibt es nur unter Linux
+                raise ScanFehler("Der Bildsensor antwortet nicht. Bitte den Scanner ab- und wieder anstecken.")
             hinweis("Der Bildsensor laesst sich nicht direkt einstellen, "
                     "die Belichtung regelt die Kamera.")
 
@@ -276,41 +325,65 @@ class Scanner:
             self.sensor.schliessen()
             self.sensor = None
         zuruecksetzen(self.geraet)
+        if WINDOWS:
+            dia_windows.schliessen(self.geraet)
 
 
-class Bedienung:
-    """Wartet auf Enter oder den Copy-Knopf oben am Scanner.
-
-    Der Knopf meldet sich nur, solange die Kamera laeuft. Darum laeuft sie beim Warten mit.
-    """
+class Knopf:
+    """Copy-Knopf oben am Scanner. Er meldet sich nur, solange die Kamera laeuft."""
     EREIGNIS = struct.Struct("llHHi")   # Zeit (2x), Typ, Code, Wert
 
-    def __init__(self, geraet):
-        self.geraet = geraet
-        self.puffer = b""
-        self.knopf = None
+    def __init__(self):
+        self.fd = None
         for pfad in glob.glob("/sys/class/input/event*"):
             try:
                 kennung = [open(f"{pfad}/device/id/{n}").read().strip() for n in ("vendor", "product")]
                 if kennung == ["0ac8", "3370"]:
-                    self.knopf = os.open("/dev/input/" + os.path.basename(pfad),
-                                         os.O_RDONLY | os.O_NONBLOCK)
+                    self.fd = os.open("/dev/input/" + os.path.basename(pfad),
+                                      os.O_RDONLY | os.O_NONBLOCK)
                     break
             except PermissionError:
                 print("Der Copy-Knopf ist noch nicht freigegeben (siehe 70-dia-scanner.rules).")
             except OSError:
                 pass
 
-    def _gedrueckt(self):
+    def gedrueckt(self):
+        """True, wenn der Knopf seit dem letzten Aufruf gedrueckt wurde."""
+        if self.fd is None:
+            return False
         try:
-            daten = os.read(self.knopf, self.EREIGNIS.size * 64)
+            daten = os.read(self.fd, self.EREIGNIS.size * 64)
         except BlockingIOError:
             return False
         except OSError:                 # Scanner abgezogen
-            os.close(self.knopf)
-            self.knopf = None
+            self.schliessen()
             return False
         return any(typ == 1 and wert == 1 for _, _, typ, _, wert in self.EREIGNIS.iter_unpack(daten))
+
+    def schliessen(self):
+        if self.fd is not None:
+            os.close(self.fd)
+            self.fd = None
+
+
+def finde_knopf(scanner):
+    """Der Copy-Knopf oder None, wenn er nicht benutzbar ist."""
+    if WINDOWS:
+        return dia_windows.Knopf(scanner.sensor)
+    knopf = Knopf()
+    return knopf if knopf.fd is not None else None
+
+
+class Bedienung:
+    """Wartet im Terminal auf Enter oder den Copy-Knopf.
+
+    Der Knopf meldet sich nur, solange die Kamera laeuft. Darum laeuft sie beim Warten mit.
+    """
+
+    def __init__(self, scanner):
+        self.geraet = scanner.geraet
+        self.puffer = b""
+        self.knopf = finde_knopf(scanner)
 
     def _zeile(self):
         zeile, self.puffer = self.puffer.split(b"\n", 1)
@@ -327,9 +400,9 @@ class Bedienung:
         try:
             ab = time.monotonic() + 0.7     # Nachprellen vom letzten Druck ignorieren
             while b"\n" not in self.puffer:
-                quellen = [0] + ([self.knopf] if self.knopf is not None else [])
-                bereit = select.select(quellen, [], [])[0]
-                if self.knopf in bereit and self._gedrueckt() and time.monotonic() > ab:
+                fd = self.knopf.fd if self.knopf else None
+                bereit = select.select([0] if fd is None else [0, fd], [], [])[0]
+                if fd in bereit and self.knopf.gedrueckt() and time.monotonic() > ab:
                     print("[Copy-Knopf]")
                     return ""
                 if 0 in bereit:
@@ -346,13 +419,13 @@ class Bedienung:
 
 def vorbereiten(geraet):
     for name, wert in EINSTELLUNGEN:
-        v4l2(geraet, f"--set-ctrl={name}={wert}")
+        regler_setzen(geraet, name, wert)
 
 
 def zuruecksetzen(geraet):
     for name, wert in STANDARD:
         try:
-            v4l2(geraet, f"--set-ctrl={name}={wert}")
+            regler_setzen(geraet, name, wert)
         except ScanFehler:
             pass
 
@@ -640,7 +713,53 @@ def finde_ausschnitt(gruen):
     links = len(h) - verlaengern(h[::-1], f[::-1], len(h) - links)
     a = oben, unten, links, rechts
     flaeche, seiten = format_von(a)
-    return tuple(v * k for v in a) if flaeche > 0.4 and 0.6 < seiten < 1.7 else None
+    if flaeche <= 0.4 or not 0.6 < seiten < 1.7:
+        return None
+    return ohne_spiegelung(gruen, tuple(v * k for v in a))
+
+
+def ohne_spiegelung(gruen, ausschnitt):
+    """Rueckt Kanten nach innen, an denen noch ein Streifen vom spiegelnden Diarahmen liegt.
+
+    Der Streifen ist viel dunkler als das Bild daneben und endet in einer geraden Linie.
+    Dunkle Motive enden nicht ueberall gleich weit vom Rand, sie bleiben unveraendert.
+    """
+    oben, unten, links, rechts = ausschnitt
+    g = gruen[oben:unten, links:rechts]
+    rand, breite = zuschnitt_rand(gruen.shape[1]), gruen.shape[1]
+    hell = 0.12 * np.percentile(g[::8, ::8], 98)
+    neu = []
+    for feld, abzug in ((g, oben_rand(rand)), (g[::-1], rand), (g.T, rand), (g.T[::-1], rand)):
+        tief, laenge = round(0.08 * breite), feld.shape[1] // 60
+        # Je Zeile neben der Kante 60 Abschnitte
+        profil = np.median(feld[:tief, :60 * laenge].reshape(tief, 60, laenge), axis=2)
+        innen = np.percentile(profil, 90, axis=0)       # auch wenn neben dem Rand nur etwas Himmel ist
+        gut = innen > hell
+        neu.append(0)
+        if gut.sum() < 15:
+            continue
+        ende = (profil[:, gut] > 0.4 * innen[gut]).argmax(0)       # hier beginnt das Bild
+        # Das Dia kann schief liegen: Abstand von einer Geraden statt vom Mittelwert
+        x = np.flatnonzero(gut) / 60
+        mitte = np.median(ende)
+        nah = np.abs(ende - mitte) < 0.012 * breite
+        if nah.mean() < 0.8 or mitte > 0.05 * breite:
+            continue
+        linie = np.polyval(np.polyfit(x[nah], ende[nah], 1), x)
+        if (np.abs(ende - linie) < 0.004 * breite).mean() > 0.75:
+            # `zuschneiden` nimmt danach noch den ueblichen Rand weg
+            mehr = round(linie.max() + 0.003 * breite) - abzug
+            neu[-1] = mehr if mehr > 0.005 * breite else 0
+    return oben + neu[0], unten - neu[1], links + neu[2], rechts - neu[3]
+
+
+def zuschnitt_rand(breite):
+    """Breite des unscharfen Rands am Diarahmen."""
+    return max(1, round(breite / 108))
+
+
+def oben_rand(rand):
+    return round(1.5 * rand)            # mehr, dort spiegelt die Rahmenkante
 
 
 def verbinden(lang, hell, kurz, kurz_hell, faktor=None):
@@ -695,9 +814,8 @@ def zuschneiden(feld, ausschnitt):
     if ausschnitt is None:
         return feld
     oben, unten, links, rechts = ausschnitt
-    rand = max(1, round(feld.shape[1] / 108))
-    # Oben mehr, dort spiegelt die Rahmenkante
-    return feld[oben + round(1.5 * rand):unten - rand, links + rand:rechts - rand]
+    rand = zuschnitt_rand(feld.shape[1])
+    return feld[oben + oben_rand(rand):unten - rand, links + rand:rechts - rand]
 
 
 def toene(rgb, opt, messfeld=None):
@@ -810,12 +928,14 @@ def main():
     p.add_argument("--bilder", type=int, default=4, choices=range(1, 17), metavar="N",
                    help="Aufnahmen je Dia mitteln (weniger Rauschen), Standard 4")
     opt = p.parse_args()
+    if WINDOWS:
+        raise ScanFehler("Unter Windows bitte dia-gui.py benutzen.")
 
     geraet = finde_scanner()
     print("Scanner:", geraet)
     scanner = Scanner(geraet)
     try:
-        bedienung = Bedienung(geraet)
+        bedienung = Bedienung(scanner)
         if opt.kalibrieren:
             kalibrieren(scanner, bedienung)
             return
