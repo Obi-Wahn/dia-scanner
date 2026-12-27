@@ -63,7 +63,7 @@ Beim ersten Mal auf „Kalibrieren“ klicken und den Anweisungen folgen. Danach
 - Speichern als JPEG, PNG oder TIFF, mit eigenem Ordner, Datum, Name und fortlaufender Nummer
 - den letzten Scan mit geänderten Reglern neu speichern, ohne noch einmal zu scannen
 
-Unter „Fertiger Scan“ ist das gespeicherte Bild zu sehen, der Diarahmen ist schon abgeschnitten. Nach einem einzelnen Scan erscheint diese Ansicht von selbst. Sobald das Dia herausgenommen oder gewechselt wird, kehrt das Programm zum Live-Bild zurück, frühestens nach vier Sekunden. Ein Klick auf ein kleines Bild unten zeigt einen früheren Scan, der dann stehen bleibt:
+Unter „Fertiger Scan“ ist das gespeicherte Bild zu sehen, der Diarahmen ist schon abgeschnitten. Nach einem einzelnen Scan erscheint diese Ansicht von selbst. Sobald das Dia herausgenommen oder gewechselt wird, kehrt das Programm zum Live-Bild zurück, frühestens nach vier Sekunden. Unter „Einstellungen“ oben im Fenster lässt sich die Zeit ändern oder die Rückkehr abschalten. Ein Klick auf ein kleines Bild unten zeigt einen früheren Scan, der dann stehen bleibt:
 
 ![Programmfenster mit einem fertigen, zugeschnittenen Scan](bilder/fertiger-scan.png)
 

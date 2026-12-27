@@ -50,9 +50,9 @@ SYMBOL = os.path.join(ORDNER, "dia-scanner.svg")
 STARTER = "dia-scanner"             # Name der .desktop-Datei, daran erkennt der Desktop das Fenster
 BILD_STANDARD = dict(heller=0.0, gamma=1.45, saettigung=1.0, waerme=0.0)
 STANDARD = dict(BILD_STANDARD, drehen=0, spiegeln=False, ganz=False, bilder=4, automatik=False, ton=True,
-                ordner=SCANS, name="dia", aufgenommen="", format="jpg", qualitaet=95)
+                ordner=SCANS, name="dia", aufgenommen="", format="jpg", qualitaet=95,
+                zurueck=True, ansehen=4)    # ansehen: Sekunden, die ein fertiger Scan mindestens zu sehen ist
 VORSCHAU = kern.VORSCHAU
-ANSEHEN = 4                         # Sekunden, die ein fertiger Scan mindestens zu sehen ist
 
 
 def lade_einstellungen():
@@ -561,6 +561,7 @@ class Fenster(Gtk.ApplicationWindow):
                                         "Lampe ohne Diahalter einmessen. Einmal genügt.")
         kopf.pack_start(self.k_kalibrieren)
         kopf.pack_end(self.knopf("Ordner öffnen", self.ordner_oeffnen, "Ordner mit den Scans anzeigen"))
+        kopf.pack_end(self.knopf("Einstellungen", self.einstellungen_oeffnen, "Allgemeine Einstellungen"))
 
         quer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         self.add(quer)
@@ -762,8 +763,8 @@ class Fenster(Gtk.ApplicationWindow):
 
     def zurueck_zum_live_bild(self):
         """Nach einem einzelnen Scan, sobald das Dia herausgenommen oder gewechselt wurde."""
-        if (self.zurueck and self.modus == "bereit" and self.lage != "gescannt"
-                and time.monotonic() - self.gezeigt_seit >= ANSEHEN):
+        if (self.zurueck and self.werte["zurueck"] and self.modus == "bereit" and self.lage != "gescannt"
+                and time.monotonic() - self.gezeigt_seit >= self.werte["ansehen"]):
             self.stapel.set_visible_child_name("live")
 
     def zeige_aufnahme(self):
@@ -943,6 +944,31 @@ class Fenster(Gtk.ApplicationWindow):
     def ordner_oeffnen(self, *_):
         os.makedirs(self.werte["ordner"], exist_ok=True)
         self.oeffnen(self.werte["ordner"])
+
+    def einstellungen_oeffnen(self, *_):
+        """Allgemeine Einstellungen; jede Änderung gilt sofort."""
+        d = Gtk.Dialog(title="Einstellungen", transient_for=self, modal=True, resizable=False)
+        d.add_button("Schließen", Gtk.ResponseType.CLOSE)
+        inhalt = d.get_content_area()
+        inhalt.set_property("margin", 14)
+        inhalt.set_spacing(10)
+        g = self.gruppe(inhalt, "Nach einem einzelnen Scan")
+        g.set_spacing(8)
+        zurueck = Gtk.CheckButton(label="Von selbst zum Live-Bild zurückkehren", active=self.werte["zurueck"],
+                                  tooltip_text="Sobald das Dia herausgenommen oder gewechselt wurde")
+        g.pack_start(zurueck, False, False, 0)
+        reihe = Gtk.Box(spacing=8, sensitive=self.werte["zurueck"])
+        reihe.pack_start(Gtk.Label(label="Fertigen Scan mindestens zeigen"), False, False, 0)
+        ansehen = Gtk.SpinButton.new_with_range(1, 60, 1)
+        ansehen.set_value(self.werte["ansehen"])
+        ansehen.connect("value-changed", lambda s: self.setze_wert("ansehen", s.get_value_as_int()))
+        reihe.pack_start(ansehen, False, False, 0)
+        reihe.pack_start(Gtk.Label(label="Sekunden"), False, False, 0)
+        g.pack_start(reihe, False, False, 0)
+        zurueck.connect("toggled", lambda s: (self.setze_wert("zurueck", s.get_active()),
+                                              reihe.set_sensitive(s.get_active())))
+        d.connect("response", lambda *_: d.destroy())
+        d.show_all()
 
     def loeschen(self, *_):
         try:
